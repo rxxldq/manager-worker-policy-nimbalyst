@@ -1,0 +1,14 @@
+{
+  "providers": {
+    "claude": { "main": "sonnet", "top": "opus" },
+    "codex": { "main": "gpt-6.1-sol", "top": "gpt-6-astra" }
+  },
+  "workerPreference": "codex",
+  "highRiskWorker": "claude",
+  "thresholds": {
+    "yellow": { "h5": 60, "d7": 70 },
+    "red": { "h5": 85, "d7": 90 },
+    "yellowRecovery": { "h5": 50, "d7": 60 },
+    "redRecovery": { "h5": 75, "d7": 80 }
+  }
+}

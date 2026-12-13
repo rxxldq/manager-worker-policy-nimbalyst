@@ -7,6 +7,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { decide, levelFor } = require('./route.cjs');
 const config = require('../config.json');
+const M = {
+  claudeMain: config.providers.claude.main, claudeTop: config.providers.claude.top,
+  codexMain: config.providers.codex.main, codexTop: config.providers.codex.top
+};
 const example = require('../examples/card.json');
 const clone = value => JSON.parse(JSON.stringify(value));
 const card = changes => ({ ...clone(example), ...changes });
@@ -98,9 +102,9 @@ test('指定模型：四个名称、不可替换、主力和顶档冲突', () =>
       }
     }
   }
-  assert.equal(choose({ requestedModel: 'opus' }).code, 'TOP_TIER_NOT_JUSTIFIED');
-  assert.equal(choose({ requestedModel: 'sonnet', tier: 'top' }).code, 'CARD_INVALID');
-  assert.equal(choose({ requestedModel: 'gpt-6.1-sol', risk: 'high' }).provider, 'codex');
+  assert.equal(choose({ requestedModel: M.claudeTop }).code, 'TOP_TIER_NOT_JUSTIFIED');
+  assert.equal(choose({ requestedModel: M.claudeMain, tier: 'top' }).code, 'CARD_INVALID');
+  assert.equal(choose({ requestedModel: M.codexMain, risk: 'high' }).provider, 'codex');
 });
 
 test('顶档仅两个入口，冻结检查须布尔通过与 64 位十六进制', () => {
@@ -110,9 +114,9 @@ test('顶档仅两个入口，冻结检查须布尔通过与 64 位十六进制'
     assert.equal(choose(changes).code, 'TOP_TIER_NOT_JUSTIFIED');
   }
   for (const changes of [failure, frozen, { ...frozen, candidateSha256: 'ABCDEF01'.repeat(8) }]) {
-    assert.equal(choose(changes).model, 'opus');
-    assert.equal(choose({ ...changes, manager: undefined }).model, 'opus');
-    assert.equal(choose({ ...changes, manager: 'codex' }).model, 'gpt-6-astra');
+    assert.equal(choose(changes).model, M.claudeTop);
+    assert.equal(choose({ ...changes, manager: undefined }).model, M.claudeTop);
+    assert.equal(choose({ ...changes, manager: 'codex' }).model, M.codexTop);
     assert.equal(choose({ ...changes, risk: 'high' }, 'yellow', 'red').status, 'READY');
     for (const level of ['red', 'unknown']) {
       const answer = choose(changes, level, 'green');
@@ -121,7 +125,7 @@ test('顶档仅两个入口，冻结检查须布尔通过与 64 位十六进制'
     }
   }
   // Explicit model selects its own provider even when manager names the other.
-  assert.equal(choose({ ...frozen, manager: 'claude', requestedModel: 'gpt-6-astra' }).provider, 'codex');
+  assert.equal(choose({ ...frozen, manager: 'claude', requestedModel: M.codexTop }).provider, 'codex');
 });
 
 test('顶档 green 放行全部风险，yellow 仅高风险；指定顶档遵守相同限制', () => {
@@ -158,7 +162,7 @@ test('顶档 green 放行全部风险，yellow 仅高风险；指定顶档遵守
 });
 
 test('高风险使用配置指定主力，yellow 放行，red/unknown 等待', () => {
-  for (const level of ['green', 'yellow']) assert.equal(choose({ risk: 'high' }, level, 'green').model, 'sonnet');
+  for (const level of ['green', 'yellow']) assert.equal(choose({ risk: 'high' }, level, 'green').model, M.claudeMain);
   for (const level of ['red', 'unknown']) {
     const answer = choose({ risk: 'high' }, level, 'green');
     assert.equal(answer.code, 'HIGH_RISK_WAIT');
@@ -166,7 +170,7 @@ test('高风险使用配置指定主力，yellow 放行，red/unknown 等待', (
   }
   const cfg = clone(config);
   cfg.highRiskWorker = 'codex';
-  assert.equal(choose({ risk: 'high' }, 'red', 'yellow', cfg).model, 'gpt-6.1-sol');
+  assert.equal(choose({ risk: 'high' }, 'red', 'yellow', cfg).model, M.codexMain);
 });
 
 test('低/中风险两家全部额度组合与反向首选', () => {
@@ -242,7 +246,7 @@ const cli = (args, input) => {
 test('CLI：READY=0、HOLD=2、JSON 一行及 README 示例真实输出', () => {
   const ready = cli(['examples/card.json', '--codex', 'green']);
   assert.equal(ready.status, 0);
-  assert.equal(ready.stdout, 'READY codex gpt-6.1-sol | 低/中风险使用首选主力。\n');
+  assert.equal(ready.stdout, `READY codex ${M.codexMain} | 低/中风险使用首选主力。\n`);
   assert.equal(ready.stderr, '');
   const hold = cli(['examples/card.json']);
   assert.equal(hold.status, 2);

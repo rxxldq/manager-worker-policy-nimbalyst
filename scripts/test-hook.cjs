@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { spawnSync, spawn } = require('node:child_process');
 const { evaluate, briefProblems, cardProblems, decisionProblems } = require('./hook.cjs');
 const { decide } = require('./route.cjs');
+const config = require('../config.json');
 const skill = path.resolve(__dirname, '..');
 const route = path.join(__dirname, 'route.cjs');
 const fixtureBase = path.join(skill, '.hook-tests');
@@ -141,17 +142,17 @@ test('正常闭环、子目录识别、worker 写入范围、状态隐私', t =>
   assert.ok(!stateText.includes('session-1'));
   const receipts = files(f.stateDir).map(file => JSON.parse(fs.readFileSync(file, 'utf8'))).filter(value => value.cardHash);
   assert.equal(receipts.length, 1);
-  assert.equal(receipts[0].model, 'gpt-6.1-sol');
+  assert.equal(receipts[0].model, config.providers.codex.main);
   assert.equal(receipts[0].sessionId, digest('session-1'));
   assert.equal(receipts[0].executionPlan.mode, 'worker');
   assert.ok(files(f.stateDir).every(file => file.endsWith('.json')));
 });
 test('HOLD 清除本轮旧回执，伪造 READY 无效', t => {
   const f = fixture(t); f.ready();
-  const result = f.post('PowerShell', { output: 'READY codex gpt-6.1-sol' }, { command: f.command('--codex red --claude red') });
+  const result = f.post('PowerShell', { output: `READY codex ${config.providers.codex.main}` }, { command: f.command('--codex red --claude red') });
   assert.match(result.hookSpecificOutput.additionalContext, /HOLD/);
   denied(f.pre('Agent'));
-  f.post('Bash', { output: 'READY codex gpt-6.1-sol' }, { command: 'echo READY' });
+  f.post('Bash', { output: `READY codex ${config.providers.codex.main}` }, { command: 'echo READY' });
   denied(f.pre('Agent'));
   assert.equal(files(f.stateDir).filter(file => JSON.parse(fs.readFileSync(file, 'utf8')).cardHash).length, 0);
 });

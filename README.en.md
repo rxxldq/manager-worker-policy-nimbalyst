@@ -158,6 +158,52 @@ Fill in your own task with the [task card guide](references/task-card.md).
 
 For Codex, keep `--sandbox workspace-write`, use `--sandbox read-only` for read-only review, and pass the task text on standard input. On the Claude side, use the host's own subagents. Models, thresholds and exit codes are in the [model guide](references/models.md).
 
+## Switch to a new model
+
+1. Run `codex debug models` to see which models your local Codex supports. The output is JSON, and `slug` is the model name. This was checked with codex-cli 0.177.4. If the model is missing, update Codex first. Claude aliases such as `sonnet` and `opus` follow the version selected by the host and usually need no change.
+2. Open `config.json` in the skill folder and edit the matching name. Each slot takes one name, with no fallback list.
+
+   | Setting | Tier |
+   |---|---|
+   | `providers.claude.main` | Main |
+   | `providers.claude.top` | Top |
+   | `providers.codex.main` | Main |
+   | `providers.codex.top` | Top |
+
+   Change only the names in the `providers` section. Keep the rest of the file as it is.
+
+   For example, to switch Codex top from `gpt-6-astra` to `gpt-6.3-astra`, use this providers section:
+
+   ```json
+   {
+     "providers": {
+       "claude": { "main": "sonnet", "top": "opus" },
+       "codex": { "main": "gpt-6.1-sol", "top": "gpt-6.3-astra" }
+     }
+   }
+   ```
+
+3. Run the tests: `node --test scripts/test-route.cjs`.
+4. Check the selected model: `node scripts/route.cjs examples/card.json --codex green`. This example card selects Codex main. To select top, use a card that meets a top-tier entry condition.
+5. To switch back, restore the old name and run the tests again.
+
+- The four names must be distinct and contain no spaces.
+- An old task card whose `requestedModel` names the replaced model returns `HOLD MODEL_UNSUPPORTED`. Update the name in the card too.
+- Choose the manager's model yourself in Claude Code or Codex. `config.json` does not control it. Changing top does not require changing the manager.
+
+The script does not call models. Passing tests do not prove that your account can use the model.
+
+### Upgrade from an older version
+
+For a git install, follow these steps in the skill folder:
+
+1. If you edited `config.json`, copy it outside the skill folder as a backup, then run `git checkout -- config.json` to restore it. Skip this step if you have not edited it.
+2. Run `git pull`.
+3. Compare with the backup and reapply your changes to the new `config.json`.
+4. Run `node --test scripts/test-route.cjs`.
+
+For a zip install, back up `config.json` first, download the latest release and overwrite the files, then follow steps 3 and 4.
+
 ## Where the ideas came from
 
 The ideas on corrections and short rule files come from Lauren Tan (online name poteto):
@@ -189,7 +235,7 @@ This project is independent work. It has no affiliation with Lauren Tan, Cursor 
 
 ## Customize and test
 
-Edit the model names, workerPreference, highRiskWorker and thresholds in [config.json](config.json). Models and reasoning effort are chosen separately. Details are in the [model guide](references/models.md).
+Edit the model names, workerPreference, highRiskWorker and thresholds in [config.json](config.json). Models and reasoning effort are chosen separately. Details are in the [model guide](references/models.md). For model changes, see [Switch to a new model](#switch-to-a-new-model).
 
 ```sh
 node --test scripts/test-hook.cjs
@@ -200,6 +246,8 @@ node scripts/check-readme.cjs
 The last command checks both READMEs for banned phrasing and broken relative links.
 
 Other rules are in [policy.md](references/policy.md), [plan-card.md](references/plan-card.md) and [review-card.md](references/review-card.md).
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## License
 

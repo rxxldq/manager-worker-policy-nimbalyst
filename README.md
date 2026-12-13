@@ -158,6 +158,52 @@ READY codex gpt-6.1-sol | 低/中风险使用首选主力。
 
 Codex 派发保留 `--sandbox workspace-write`，只读审查用 `--sandbox read-only`，任务正文从标准输入传入。Claude 使用宿主自带的子 agent。模型、阈值与退出码见 [模型说明](references/models.md)。
 
+## 换新模型
+
+1. 运行 `codex debug models`，看本机 Codex 支持哪些模型。输出是 JSON，`slug` 就是模型名；在 codex-cli 0.177.4 上核对过。列表里没有所需模型，就先更新 Codex。Claude 一侧用 `sonnet`、`opus` 这类别名时，会跟随宿主指向的版本，一般不用改。
+2. 打开 skill 目录里的 `config.json`，改对应的名字。每个位置只填一个名字，没有备用列表。
+
+   | 配置项 | 档位 |
+   |---|---|
+   | `providers.claude.main` | 主力 |
+   | `providers.claude.top` | 顶档 |
+   | `providers.codex.main` | 主力 |
+   | `providers.codex.top` | 顶档 |
+
+   只改 `providers` 段里的名字，文件其余内容保留。
+
+   例如，把 Codex 顶档从 `gpt-6-astra` 换成 `gpt-6.3-astra`，修改后的 providers 段如下：
+
+   ```json
+   {
+     "providers": {
+       "claude": { "main": "sonnet", "top": "opus" },
+       "codex": { "main": "gpt-6.1-sol", "top": "gpt-6.3-astra" }
+     }
+   }
+   ```
+
+3. 跑测试：`node --test scripts/test-route.cjs`。
+4. 核对实际选中的模型：`node scripts/route.cjs examples/card.json --codex green`。这条示例卡走 Codex 主力；顶档要用满足顶档入口的卡才会选到。
+5. 换回旧模型：把名字改回去，再跑一次测试。
+
+- 四个名字不能重复，不能有空格。
+- 旧任务卡里 `requestedModel` 写的是被换掉的名字时，会返回 `HOLD MODEL_UNSUPPORTED`。把卡里的名字一起改掉。
+- 经理用哪个模型，在 Claude Code 或 Codex 里自己选，不归 `config.json` 管。换顶档时不用跟着换。
+
+这个脚本不调用模型，测试通过不代表你的账号能用这个模型。
+
+### 从旧版升级
+
+用 git 安装的，在 skill 目录按下面的步骤操作：
+
+1. 改过 `config.json` 的，先把它复制到 skill 目录外备份，再运行 `git checkout -- config.json` 还原。没改过的跳过这步。
+2. 运行 `git pull`。
+3. 对照备份，把自己的改动重新填进新的 `config.json`。
+4. 跑 `node --test scripts/test-route.cjs`。
+
+用 zip 安装的，先备份 `config.json`，下载最新 release 覆盖，再照第 3、4 步做。
+
 ## 灵感来源
 
 纠错和精简规则这两块，思路来自 Lauren Tan（网名 poteto）：
@@ -189,7 +235,7 @@ pstack 的 [/correct](https://github.com/cursor/plugins/blob/main/pstack/skills/
 
 ## 自定义与测试
 
-修改 [config.json](config.json) 里的模型名、workerPreference、highRiskWorker 和 thresholds。模型与推理强度分开选择，细节见 [模型说明](references/models.md)。
+修改 [config.json](config.json) 里的模型名、workerPreference、highRiskWorker 和 thresholds。模型与推理强度分开选择，细节见 [模型说明](references/models.md)。换模型的步骤见 [换新模型](#换新模型)。
 
 ```sh
 node --test scripts/test-hook.cjs
@@ -200,6 +246,8 @@ node scripts/check-readme.cjs
 最后一条检查两份 README 的禁用句式和相对链接。
 
 其他规则见 [policy.md](references/policy.md)、[plan-card.md](references/plan-card.md) 和 [review-card.md](references/review-card.md)。
+
+更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 协议
 

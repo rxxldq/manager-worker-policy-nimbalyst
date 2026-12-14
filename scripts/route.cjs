@@ -8,26 +8,42 @@ let defaultConfig;
 try { defaultConfig = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.json'), 'utf8')); }
 catch { defaultConfig = undefined; }
 const providers = ['claude', 'codex'];
+const uses = ['both', ...providers];
+const tiers = ['main', 'top', 'light'];
 const levels = ['green', 'yellow', 'red'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 const percentage = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100;
 
+// Providers the config uses: both by default, or the one named in `use`.
+const useOf = config => (config?.use === undefined ? 'both' : config.use);
+const activeOf = config => (useOf(config) === 'both' || !uses.includes(useOf(config)) ? providers : [useOf(config)]);
+
 function configProblems(config) {
   if (!object(config)) return ['config 必须是 JSON 对象。'];
   const errors = [];
   const names = [];
-  for (const provider of providers) {
+  if (!uses.includes(useOf(config))) errors.push('use 请填 both、claude 或 codex，或省略。');
+  if (config.start !== undefined && !['ask', 'auto', 'manual'].includes(config.start)) errors.push('start 请填 ask、auto 或 manual，或省略（按 ask）。');
+  const active = activeOf(config);
+  const goodName = name => nonempty(name) && name === name.trim() && !/\s/.test(name);
+  for (const provider of active) {
     for (const tier of ['main', 'top']) {
       const name = config.providers?.[provider]?.[tier];
-      if (!nonempty(name) || name !== name.trim() || /\s/.test(name)) {
-        errors.push(`providers.${provider}.${tier} 请填无空白的模型名称。`);
-      } else names.push(name);
+      if (!goodName(name)) errors.push(`providers.${provider}.${tier} 请填无空白的模型名称。`);
+      else names.push(name);
+    }
+    const light = config.providers?.[provider]?.light;
+    if (light !== undefined) {
+      if (!goodName(light)) errors.push(`providers.${provider}.light 请填无空白的模型名称，或省略。`);
+      else names.push(light);
     }
   }
-  if (new Set(names).size !== names.length) errors.push('四个模型名称必须互不重复，以便确定供应商和档位。');
-  for (const field of ['workerPreference', 'highRiskWorker']) {
-    if (!providers.includes(config[field])) errors.push(`${field} 请填 claude 或 codex。`);
+  if (new Set(names).size !== names.length) errors.push('模型名称必须互不重复，以便确定供应商和档位。');
+  if (useOf(config) === 'both') {
+    for (const field of ['workerPreference', 'highRiskWorker']) {
+      if (!providers.includes(config[field])) errors.push(`${field} 请填 claude 或 codex。`);
+    }
   }
   for (const group of ['yellow', 'red', 'yellowRecovery', 'redRecovery']) {
     for (const window of ['h5', 'd7']) {
@@ -106,6 +122,12 @@ function decide(card, config = defaultConfig, usage = {}, overrides = {}) {
   if (cardErrors.length) return hold('CARD_INVALID', cardErrors.join(' '), '逐项修改任务卡后重跑。');
   const configErrors = configProblems(config);
   if (configErrors.length) return hold('CONFIG_INVALID', configErrors.join(' '), '修正 config.json 后重跑。');
+  const use = useOf(config);
+  const single = use !== 'both';
+  if (single && card.manager !== undefined && card.manager !== use) {
+    return hold('CARD_INVALID', `config.json 只启用 ${use}（use=${use}），manager 写了 ${card.manager}。`,
+      `把 manager 改成 ${use} 或省略；要两家都用，改 config.json 的 use。`);
+  }
   for (const provider of providers) {
     knownUsage[provider] = overrides[provider] !== undefined
       ? (levels.includes(overrides[provider]) ? overrides[provider] : 'unknown')
@@ -121,26 +143,39 @@ function decide(card, config = defaultConfig, usage = {}, overrides = {}) {
   }
   let requested;
   if (card.requestedModel !== undefined) {
-    for (const provider of providers) {
-      for (const tier of ['main', 'top']) {
-        if (config.providers[provider][tier] === card.requestedModel) requested = { provider, tier };
+    const named = list => {
+      for (const provider of list) {
+        for (const tier of tiers) {
+          if (config.providers?.[provider]?.[tier] === card.requestedModel) return { provider, tier };
+        }
       }
+      return undefined;
+    };
+    requested = named(activeOf(config));
+    if (!requested && single && named(providers.filter(provider => provider !== use))) {
+      return hold('MODEL_UNSUPPORTED', `指定模型属于另一家；config.json 当前只启用 ${use}（use=${use}）。`,
+        '改任务卡里的 requestedModel，或把 config.json 的 use 改成 both。');
     }
-    if (!requested) return hold('MODEL_UNSUPPORTED', '指定模型不在 config.json 的四个模型中。', '核对宿主支持的模型并修改配置或任务卡，不自动替换。');
+    if (!requested) {
+      const count = activeOf(config).flatMap(provider => tiers.filter(tier => config.providers[provider][tier] !== undefined)).length;
+      return hold('MODEL_UNSUPPORTED', `指定模型不在 config.json ${count === 4 ? '的四个' : '配置的'}模型中。`, '核对宿主支持的模型并修改配置或任务卡，不自动替换。');
+    }
     if (unavailable(requested.provider)) {
       return hold('REQUESTED_MODEL_UNAVAILABLE', '指定模型的供应商为 red 或 unknown；保留指定模型。', nextFor(requested.provider));
     }
-    if (requested.tier === 'main' && card.tier === 'top') {
-      return hold('CARD_INVALID', 'requestedModel 为主力，但 tier=top。', '修正请求模型或移除 tier，不自动替换。');
+    if (requested.tier !== 'top' && card.tier === 'top') {
+      return hold('CARD_INVALID', `requestedModel 为${requested.tier === 'main' ? '主力' : '轻档'}，但 tier=top。`, '修正请求模型或移除 tier，不自动替换。');
     }
   }
-  if (card.tier === 'top' || requested?.tier === 'top') {
+  // In single mode high risk already means top, so tier=top alone needs no entry evidence.
+  const highTop = single && card.risk === 'high' && !requested;
+  if (!highTop && (card.tier === 'top' || requested?.tier === 'top')) {
     const justified = card.topTrigger === 'capability-failure' ? nonempty(card.failureEvidence)
       : card.topTrigger === 'final-review' && card.checksPassed === true && /^[a-fA-F0-9]{64}$/.test(card.candidateSha256 || '');
     if (!justified) {
       return hold('TOP_TIER_NOT_JUSTIFIED', '顶档入口证据不足。', '能力失败须填 failureEvidence；整体最后检查须 checksPassed=true 和真实的 64 位 candidateSha256。');
     }
-    const provider = requested?.provider || card.manager || 'claude';
+    const provider = requested?.provider || card.manager || (single ? use : 'claude');
     if (unavailable(provider)) return hold('TOP_TIER_UNAVAILABLE', '顶档供应商为 red 或 unknown；不替换。', nextFor(provider));
     if (knownUsage[provider] === 'yellow' && card.risk !== 'high') {
       return hold('TOP_TIER_UNAVAILABLE', 'yellow 下顶档只留给高风险任务；当前为低/中风险。',
@@ -152,6 +187,17 @@ function decide(card, config = defaultConfig, usage = {}, overrides = {}) {
     return ready(provider, config.providers[provider].top, reason);
   }
   if (requested) return ready(requested.provider, card.requestedModel, '遵守用户指定模型，不自动替换。');
+  if (single) {
+    const names = config.providers[use];
+    if (card.risk === 'high') {
+      if (unavailable(use)) return hold('HIGH_RISK_WAIT', `高风险使用 ${use} 的顶档，当前额度为 ${knownUsage[use]}；不降档。`, nextFor(use));
+      return ready(use, names.top, `单家模式（use=${use}）：高风险使用 ${use} 里最强的顶档，不降档，不需要 topTrigger。`);
+    }
+    if (unavailable(use)) return hold('NO_WORKER_AVAILABLE', `${use} 额度为 ${knownUsage[use]}，暂停新模型任务。`, nextFor(use));
+    const light = card.risk === 'low' && ['mechanical', 'implementation'].includes(card.kind);
+    if (light && names.light) return ready(use, names.light, `单家模式（use=${use}）：低风险的机械或实施任务使用轻档。`);
+    return ready(use, names.main, `单家模式（use=${use}）：${light ? '没有配置轻档，使用主力。' : '该任务使用主力。'}`);
+  }
   if (card.risk === 'high') {
     const provider = config.highRiskWorker;
     if (unavailable(provider)) return hold('HIGH_RISK_WAIT', '高风险主力不可用；不跨供应商、不降档。', nextFor(provider));

@@ -28,7 +28,7 @@
 
 | | 通用版 | Nimbalyst 版 |
 |---|---|---|
-| 适合谁 | 只用 Claude Code 或 Codex | 在 Nimbalyst 里用 Claude Code 或 Codex |
+| 适合谁 | 在 Claude Code 或 Codex 里用，一家或两家都行 | 在 Nimbalyst 里用 Claude Code 或 Codex |
 | 前置 | Claude Code 或 Codex，Node 18+ | 另外要先装 Nimbalyst |
 | 开场问答和需求记录 | 补问一次偏好，不写记录文件 | 问答后把需求写进 `nimbalyst-local/project-brief.json` |
 | 输入分类与换会话交接 | 按消息类型处理，不留记录文件 | 每条输入先分类，阶段结束写交接文件 |
@@ -39,6 +39,7 @@
 
 - 把大任务拆成任务卡，写清目标、输入、输出、验收和停止条件。
 - 按任务风险和你填的额度档位，建议派给 Claude 还是 Codex。高风险不降档。
+- 两家都用或只用一家都行。只用一家时，同一家里的轻档、主力、顶档按风险分工。
 - 开场问清影响安排的偏好，把结果和需求摘要记进 `nimbalyst-local/`。
 - 每条输入先分类：新需求、补充、纠正、继续、问题、状态、告知、取消。同阶段的补充和纠正复用原 worker。
 - 让另一个模型只读复核。问题分高、中、低三级，最多两轮，只有“高”会挡住交付。
@@ -125,6 +126,74 @@ node scripts/setup.cjs <项目目录>
 
 它也不判断消息的含义，不证明模型真的被调用、复核真的发生过。shell 命令和手工操作仍可能绕过它。原宿主权限继续生效，它不增加推送、发布、花钱或删除的权限。
 
+## 什么时候启用
+
+分工只用在够大的任务上。普通聊天、问答和单步小改不启用，也不问。`config.json` 的 `start` 决定大任务怎么启用：
+
+- `ask`：默认，没写也按它。遇到够大的任务，问一次“这个任务按分工做，还是我直接做？”，同一段对话只问一次。
+- `auto`：直接按分工做，开头用一句话告诉你，随时可以说“直接做”退出。
+- `manual`：只有你点名才启用，比如说“按分工做”或“当经理来推进”。
+
+改法是编辑 `config.json` 里的 `start` 那一行，例如 `"start": "auto"`。你当次说的话优先于设置：说“按分工做”就启用且不再问，说“直接做”或“这次不用分工”，本段对话就不启用。
+
+它不会改你的回答风格，也不会覆盖你已有的 CLAUDE.md、AGENTS.md、项目规则和权限。有冲突时按你的。
+
+可选的 hook 在你手动启用的项目里才生效，它不读 `start`，也听不懂“直接做”。想让普通对话不受拦截，把项目启用文件里的 `enabled` 改成 `false`，或移除该项目的 hook。
+
+## 只用一个也行
+
+两家都用是默认，`config.json` 里没有 `use` 这一行就按两家都用。只用一家时，加一行 `use`（已有就改这一行），别的不用动：
+
+```json
+"use": "codex"
+```
+
+`use` 可填 `both`、`claude`、`codex`。没有这一行时，经理会问你用哪几家，再替你写进去；写了就不再问，两家都用也可以写 `"use": "both"`。改成单家后：
+
+- 路由只看这一家的额度和模型。另一家的模型名可以不填，`workerPreference` 和 `highRiskWorker` 不再起作用。
+- 你当前会话里的模型当经理，只规划、派发、验收。干活的是同一家的别的模型。
+- 复核和独立方案也换同一家的另一个模型。没有别的模型可用时才让同一模型复核，汇报里会写明。
+- 任务卡的 `manager` 可以省略，写成另一家会 HOLD。
+- 启用了 hook 的项目一样适用：缺 READY 的提示里，示例命令用这一家的额度参数。
+
+按风险用到的配置项，把 `<家>` 换成 `claude` 或 `codex`：
+
+| 风险 | 用的档位 | 配置项 |
+|---|---|---|
+| 低风险的机械、实施任务 | 轻档 | `providers.<家>.light`，没填就用主力 |
+| 中风险，以及低风险的规划、复核 | 主力 | `providers.<家>.main` |
+| 高风险 | 顶档，不降档，不需要顶档入口证据 | `providers.<家>.top` |
+
+例一，只用 Codex。把 `use` 改成 `codex`，只需要给 Codex 的额度。下面的输出来自实际运行：
+
+```sh
+node scripts/route.cjs examples/nimbalyst/task-card.json --codex green
+```
+
+```text
+READY codex gpt-6-luna | 单家模式（use=codex）：低风险的机械或实施任务使用轻档。
+```
+
+不给额度时，输出只提这一家：
+
+```sh
+node scripts/route.cjs examples/nimbalyst/task-card.json
+```
+
+```text
+HOLD NO_WORKER_AVAILABLE: codex 额度为 unknown，暂停新模型任务。 Next: 请用户查看 codex 额度后加 --codex green|yellow|red，或提供有效 --usage 文件。
+```
+
+例二，只用 Claude。把 `use` 改成 `claude`，只需要给 Claude 的额度：
+
+```sh
+node scripts/route.cjs examples/nimbalyst/task-card.json --claude green
+```
+
+```text
+READY claude haiku | 单家模式（use=claude）：低风险的机械或实施任务使用轻档。
+```
+
 ## 怎么用
 
 可以直接对 AI 说：
@@ -167,8 +236,10 @@ Codex 派发保留 `--sandbox workspace-write`，只读审查用 `--sandbox read
    |---|---|
    | `providers.claude.main` | 主力 |
    | `providers.claude.top` | 顶档 |
+   | `providers.claude.light` | 轻档，可省略 |
    | `providers.codex.main` | 主力 |
    | `providers.codex.top` | 顶档 |
+   | `providers.codex.light` | 轻档，可省略 |
 
    只改 `providers` 段里的名字，文件其余内容保留。
 
@@ -177,8 +248,8 @@ Codex 派发保留 `--sandbox workspace-write`，只读审查用 `--sandbox read
    ```json
    {
      "providers": {
-       "claude": { "main": "sonnet", "top": "opus" },
-       "codex": { "main": "gpt-6.1-sol", "top": "gpt-6.3-astra" }
+       "claude": { "main": "sonnet", "top": "opus", "light": "haiku" },
+       "codex": { "main": "gpt-6.1-sol", "top": "gpt-6.3-astra", "light": "gpt-6-luna" }
      }
    }
    ```
@@ -187,7 +258,7 @@ Codex 派发保留 `--sandbox workspace-write`，只读审查用 `--sandbox read
 4. 核对实际选中的模型：`node scripts/route.cjs examples/card.json --codex green`。这条示例卡走 Codex 主力；顶档要用满足顶档入口的卡才会选到。
 5. 换回旧模型：把名字改回去，再跑一次测试。
 
-- 四个名字不能重复，不能有空格。
+- 所有名字不能重复（填了的 `light` 也算），不能有空格。
 - 旧任务卡里 `requestedModel` 写的是被换掉的名字时，会返回 `HOLD MODEL_UNSUPPORTED`。把卡里的名字一起改掉。
 - 经理用哪个模型，在 Claude Code 或 Codex 里自己选，不归 `config.json` 管。换顶档时不用跟着换。
 
@@ -203,6 +274,8 @@ Codex 派发保留 `--sandbox workspace-write`，只读审查用 `--sandbox read
 4. 跑 `node --test scripts/test-route.cjs`。
 
 用 zip 安装的，先备份 `config.json`，下载最新 release 覆盖，再照第 3、4 步做。
+
+升级到 v1.2.0 不用改 `config.json`：旧配置没有 `use` 和 `light` 也能用，行为和 v1.1.0 一样。想只用一家，见 [只用一个也行](#只用一个也行)。
 
 ## 灵感来源
 
@@ -235,7 +308,7 @@ pstack 的 [/correct](https://github.com/cursor/plugins/blob/main/pstack/skills/
 
 ## 自定义与测试
 
-修改 [config.json](config.json) 里的模型名、workerPreference、highRiskWorker 和 thresholds。模型与推理强度分开选择，细节见 [模型说明](references/models.md)。换模型的步骤见 [换新模型](#换新模型)。
+修改 [config.json](config.json) 里的 `use`、模型名（含可选的 `light`）、workerPreference、highRiskWorker 和 thresholds。模型与推理强度分开选择，细节见 [模型说明](references/models.md)。换模型的步骤见 [换新模型](#换新模型)。
 
 ```sh
 node --test scripts/test-hook.cjs

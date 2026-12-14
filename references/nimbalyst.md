@@ -193,6 +193,8 @@ setup 不写任何文件，不更改全局配置。用户确认宿主支持此�
 
 ## hook 行为与回执
 
+- hook 只在用户手动启用的项目里生效，不读 `start`，也听不懂“直接做”。启用后，没有有效 READY 时普通写入类工具会被拒绝；不想拦截就把 `enabled` 改为 false 或移除该项目的 hook。
+- 只用一家（`config.json` 的 `use` 为 claude 或 codex）时，hook 不要求另一家：拒绝提示里的示例命令改用这一家的 `--claude` 或 `--codex`，卡里 `manager` 写另一家会拒绝写入。
 - 所有事件有 agent_id 时输出 `{}`，子代理不重走经理流程。agent_type 单独出现不豁免。
 - SessionStart 通过 additionalContext 提示补齐缺失偏好；brief 有效时提示沿用并按消息类型处理。
 - UserPromptSubmit 新建 turnId，保存 promptHash，保留上一个 READY 的 activeTurnId；提示本轮标识、priorTurnId 和分类文件绝对路径。

@@ -12,9 +12,9 @@
 | outputs | 必须存在，字符串数组；implementation/mechanical 至少一项；只读任务可为空 |
 | acceptance | 至少一项非空字符串，命令或可核对的行为 |
 | stopConditions | 至少一项非空字符串，何时停下报告 |
-| manager | 可选 claude / codex，顶档默认供应商；省略为 claude |
+| manager | 可选 claude / codex，顶档默认供应商；省略时两家都用为 claude，只用一家为这一家；只用一家时写另一家会 HOLD |
 | existingScript | 可选字符串，非空则优先既有脚本；不会自动执行或验证路径 |
-| requestedModel | 可选非空字符串，须是配置中四个模型之一；用户指定，不可替换 |
+| requestedModel | 可选非空字符串，须是配置里已启用的模型之一（含 `light`）；用户指定，不可替换 |
 | tier | 可选，只能是 top；主力省略此字段 |
 | topTrigger | 可选 capability-failure / final-review；顶档必须满足一个入口 |
 | failureEvidence | 可选字符串，能力失败入口须非空，指向真实尝试、失败和已排除条件 |

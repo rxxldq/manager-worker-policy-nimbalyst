@@ -343,7 +343,10 @@ function evaluate(input, options = {}) {
   const quote = file => /[\u2018-\u201f]/.test(file) ? null : /[$`]/.test(file) ? (file.includes("'") ? null : `'${file}'`) : `"${file}"`;
   const quotedRoute = quote(routePath), quotedCard = quote(path.join(local, 'task-cards', '<名>.json'));
   if (!quotedRoute || !quotedCard) return deny('当前轮缺有效 READY。路径含弯引号，或同时含单引号和 $ 或反引号，请换路径后重新路由。');
-  const routeHint = `node ${quotedRoute} ${quotedCard} --codex green --json`;
+  // With a single enabled provider the example names that provider; otherwise it keeps the original wording.
+  let hintUse = 'codex';
+  try { const use = read(path.join(__dirname, '..', 'config.json')).use; if (use === 'claude' || use === 'codex') hintUse = use; } catch { /* keep default */ }
+  const routeHint = `node ${quotedRoute} ${quotedCard} --${hintUse} green --json`;
   return deny(`当前轮缺有效 READY。先用 Write 保存合法活动任务卡，再按实际额度运行：${routeHint}\n命令单独执行，不加连接符、重定向或变量。`);
 }
 

@@ -1,6 +1,6 @@
 ---
 name: manager-worker-policy-nimbalyst
-description: 用于 Nimbalyst 里的 Claude Code / Codex 项目。记录需求与输入分类，用任务卡路由、派发、验收和交接；可选启用 Claude Code 项目 hook。
+description: 用于 Nimbalyst 里 Claude Code / Codex 项目的大任务。记录需求与输入分类，用任务卡路由、派发、验收和交接；可选启用 Claude Code 项目 hook。是否启用看 config.json 的 start（ask 默认、auto、manual）；普通聊天、问答和单步小改不触发。
 ---
 
 # 经理与 worker 协作
@@ -9,11 +9,23 @@ description: 用于 Nimbalyst 里的 Claude Code / Codex 项目。记录需求�
 本文件中的所有脚本路径都相对 skill 根目录；命令须在该目录运行，或换成绝对路径。
 字段、完整示例和 hook 细节见 [Nimbalyst 约定](references/nimbalyst.md)。
 
+## 0. 先读设置，决定是否启用
+
+第一步读 [config.json](config.json) 的 `start` 和 `use`，再决定要不要启用。
+
+- 普通聊天、问答、单步小改，三种设置下都不启用，也不问。
+- `start` 为 `ask`（缺省按它）：遇到够大的任务，问一次“这个任务按分工做，还是我直接做？”。同一段对话只问一次，答过就记住。
+- `start` 为 `auto`：遇到够大的任务直接按分工做，开头用一句话告诉用户，并说明随时可以说“直接做”退出。
+- `start` 为 `manual`：只有用户点名（“按分工做”“当经理来推进”等）才启用。
+- 用户当次说的话优先于设置：“按分工做”或“用分工”就启用且不再问；“直接做”或“这次不用分工”就在本段对话不启用且不再问。
+- `config.json` 里没有 `use` 这一行时，还要问用哪几家（见下文），和上面的问题合成一次问，不连问两次。
+
 ## 1. 开场确认偏好
 
 - 先读必要材料，核对目标、交付物、约束和验收。
 - 仅补问尚缺且影响安排的偏好：重要性、成本或质量、时限、模型档位或指定模型。
 - 合并问一次，已答不重复问。“你决定”记录为授权经理判断。
+- `config.json` 里没有 `use` 这一行时，问一次“你用 Claude、Codex，还是两个都用？”（和第 0 节的问题合成一次问），把回答写成 `use`（both / claude / codex），只改这一行。已有 `use`（包括 both）就不再问。
 - 用 AskUserQuestion 或 Nimbalyst 的 PromptForUserInput 获取真实回答。组件不可用就报告，不能伪造回执。
 - 问答、状态、告知直接回复。已有有界任务卡的 worker 不再问偏好、不查额度、不再路由或委派。
 
@@ -77,6 +89,21 @@ node scripts/route.cjs examples/nimbalyst/task-card.json --codex green --json
 - 需求记录有效且已答时，Write、Edit、MultiEdit 可直接写 handoff 下的 .md 文件，无需回执；完成或取消后仍可写。
 - 完成、暂停、取消、失败或受阻时更新卡状态。改卡或改 brief 会使旧回执失效。
 - 汇报实际执行者、文件和未验证部分；恢复不重放已交付任务。
+
+## 9. 只用一家
+
+`config.json` 的 `use` 为 `claude` 或 `codex` 时只启用那一家；`both` 或没有这一行则两家都用。
+
+- 路由只看这一家的额度，按风险选这一家的轻档、主力或顶档，见 [模型规则](references/models.md)。
+- 经理是当前会话里的这一家模型，worker 是同一家的别的模型或独立上下文。复核和独立方案也换同一家的另一个模型，细则见 [只用一家](references/policy.md#只用一家)。
+- Codex 用宿主子 agent 或第 5 节的命令，Claude 用宿主子 agent。没有可用方式就如实说，不冒充。
+
+## 10. 用户自己的规则优先
+
+- 这个 skill 只管大任务怎么拆、派给谁、怎么验收。不改用户的回答长短、语气、语言、格式，也不改用户已有的 CLAUDE.md / AGENTS.md、项目规则、模型偏好和权限。
+- 有冲突时按用户的来；影响验收时，用一句话说明哪条没执行。
+- 只对当前这个任务生效。任务交付，或用户说“直接做”后，回到平常的方式。
+- 汇报要包含的内容（实际做了什么、检查结果、没验证的）是事实要求，不规定长短和格式。
 
 ## 可选项目 hook
 

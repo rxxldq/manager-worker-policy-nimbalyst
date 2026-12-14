@@ -6,11 +6,25 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync, spawn } = require('node:child_process');
-const { evaluate, briefProblems, cardProblems, decisionProblems } = require('./hook.cjs');
-const { decide } = require('./route.cjs');
-const config = require('../config.json');
 const skill = path.resolve(__dirname, '..');
-const route = path.join(__dirname, 'route.cjs');
+// Tests run against a private copy whose config.json says use=both, so editing the shipped `use` does not matter.
+const installs = [];
+process.on('exit', () => { for (const dir of installs) fs.rmSync(dir, { recursive: true, force: true }); });
+function makeInstall(use) {
+  const dir = fs.mkdtempSync(path.join(skill, '.hook-install-'));
+  installs.push(dir);
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  for (const file of ['hook.cjs', 'route.cjs', 'setup.cjs']) fs.copyFileSync(path.join(__dirname, file), path.join(dir, 'scripts', file));
+  const shipped = JSON.parse(fs.readFileSync(path.join(skill, 'config.json'), 'utf8'));
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ ...shipped, use }));
+  return dir;
+}
+const installDir = makeInstall('both');
+const S = path.join(installDir, 'scripts');
+const { evaluate, briefProblems, cardProblems, decisionProblems } = require(path.join(S, 'hook.cjs'));
+const { decide } = require(path.join(S, 'route.cjs'));
+const config = JSON.parse(fs.readFileSync(path.join(installDir, 'config.json'), 'utf8'));
+const route = path.join(S, 'route.cjs');
 const fixtureBase = path.join(skill, '.hook-tests');
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const why = '本阶段范围清楚且交付物可以独立核对';
@@ -65,7 +79,7 @@ function files(dir) {
 }
 function cli(f, event, tool_name, tool_input = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(__dirname, 'hook.cjs')], { env: { ...process.env, USERPROFILE: f.base, HOME: f.base }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [path.join(S, 'hook.cjs')], { env: { ...process.env, USERPROFILE: f.base, HOME: f.base }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     child.stdout.on('data', value => { stdout += value; }); child.stderr.on('data', value => { stderr += value; });
     child.on('error', reject); child.on('close', status => resolve({ status, stdout, stderr }));
@@ -266,18 +280,18 @@ test('输入分类 Write 必须绑定本轮，问题与告知不会解锁执行'
 test('setup 只打印两段可解析 JSON，绝对命令四事件，不写文件', t => {
   const f = fixture(t, null);
   const before = files(f.base);
-  const result = spawnSync(process.execPath, [path.join(__dirname, 'setup.cjs'), f.root], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [path.join(S, 'setup.cjs'), f.root], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const pieces = result.stdout.trim().split(/\r?\n\r?\n/).map(JSON.parse);
   assert.equal(pieces.length, 2);
   assert.deepEqual(pieces[0], { file: path.join(f.local, 'manager-policy.json'), content: { schemaVersion: 1, enabled: true } });
   assert.deepEqual(Object.keys(pieces[1].hooks), ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse']);
-  for (const entries of Object.values(pieces[1].hooks)) assert.deepEqual(entries[0].hooks, [{ type: 'command', command: 'node', args: [path.join(__dirname, 'hook.cjs')], timeout: 10 }]);
+  for (const entries of Object.values(pieces[1].hooks)) assert.deepEqual(entries[0].hooks, [{ type: 'command', command: 'node', args: [path.join(S, 'hook.cjs')], timeout: 10 }]);
   assert.deepEqual(files(f.base), before);
 });
 test('CLI JSON 协议及各事件内部错误退出码', t => {
   const f = fixture(t);
-  const cli = path.join(__dirname, 'hook.cjs');
+  const cli = path.join(S, 'hook.cjs');
   const run = input => spawnSync(process.execPath, [cli], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', env: { ...process.env, USERPROFILE: f.base, HOME: f.base } });
   let result = run('{'); assert.equal(result.status, 1); assert.equal(result.stdout, '');
   result = run('null'); assert.equal(result.status, 1); assert.equal(result.stdout, '');
@@ -305,7 +319,7 @@ test('引号内的项目与安装路径可完整路由，拒绝提示命令可�
     const f = fixture(t, true, name);
     const install = path.join(f.base, 'skill ' + name);
     for (const file of ['scripts/hook.cjs', 'scripts/route.cjs', 'config.json']) {
-      f.put(path.join(install, file), fs.readFileSync(path.join(skill, file), 'utf8'));
+      f.put(path.join(install, file), fs.readFileSync(path.join(installDir, file), 'utf8'));
     }
     f.evaluate = require(path.join(install, 'scripts/hook.cjs')).evaluate;
     f.route = path.join(install, 'scripts/route.cjs');
@@ -490,7 +504,7 @@ test('16 个并发 CLI 首次继承同一轮次全部放行', async t => {
   f.ready(); f.turn(); f.saveDecision();
   const input = JSON.stringify({ cwd: f.root, session_id: f.session, hook_event_name: 'PreToolUse', tool_name: 'Agent' });
   const results = await Promise.all(Array.from({ length: 16 }, () => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(__dirname, 'hook.cjs')], { env: { ...process.env, USERPROFILE: f.base, HOME: f.base }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [path.join(S, 'hook.cjs')], { env: { ...process.env, USERPROFILE: f.base, HOME: f.base }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     child.stdout.on('data', value => { stdout += value; }); child.stderr.on('data', value => { stderr += value; });
     child.on('error', reject); child.on('close', status => resolve({ status, stdout, stderr }));
@@ -546,7 +560,7 @@ test('主目录或其上级启用时 CLI 给提示且只读放行', t => {
   for (const parent of [false, true]) {
     const f = fixture(t), home = parent ? path.join(f.root, 'home') : f.root;
     fs.mkdirSync(home, { recursive: true });
-    const run = (event, tool_name) => spawnSync(process.execPath, [path.join(__dirname, 'hook.cjs')], { encoding: 'utf8', env: { ...process.env, USERPROFILE: home, HOME: home }, input: JSON.stringify({ cwd: f.root, session_id: 's', hook_event_name: event, tool_name }) });
+    const run = (event, tool_name) => spawnSync(process.execPath, [path.join(S, 'hook.cjs')], { encoding: 'utf8', env: { ...process.env, USERPROFILE: home, HOME: home }, input: JSON.stringify({ cwd: f.root, session_id: 's', hook_event_name: event, tool_name }) });
     for (const event of ['PreToolUse', 'SessionStart', 'UserPromptSubmit']) {
       const result = run(event, 'Agent'); assert.equal(result.status, 0, result.stderr); assert.equal(result.stderr, '');
       const value = JSON.parse(result.stdout);
@@ -576,3 +590,45 @@ test('文档明确 sources、交接、重试、路径和可写测试目录', () 
   for (const word of ['单引号', '双引号', 'EPERM', '可写', '空字节', '活动回执']) assert.ok(reference.includes(word), word);
   assert.ok(guide.includes('只有“高”会挡住交付'));
 });
+
+for (const use of ['claude', 'codex']) {
+  const other = use === 'claude' ? 'codex' : 'claude';
+  const single = t => {
+    const dir = makeInstall(use);
+    const f = fixture(t);
+    f.evaluate = require(path.join(dir, 'scripts', 'hook.cjs')).evaluate;
+    f.route = path.join(dir, 'scripts', 'route.cjs');
+    return f;
+  };
+  test(`use=${use}：只给这一家的额度即可记录 READY，不因缺另一家拦截`, t => {
+    const f = single(t);
+    f.prepare();
+    const message = f.post('Bash', { output: '不可信输出' }, { command: f.command(`--${use} green --json`) });
+    assert.match(message.hookSpecificOutput.additionalContext, new RegExp(`READY 已记录.*供应商 ${use}`));
+    assert.deepEqual(f.pre('Agent'), {});
+    // The other provider's level is irrelevant, so a red value for it changes nothing.
+    f.prepare();
+    f.post('Bash', { output: 'x' }, { command: f.command(`--${use} yellow --${other} red --json`) });
+    assert.deepEqual(f.pre('Agent'), {});
+    // This provider unusable: HOLD revokes the receipt, and the hold text does not send the user to the other provider.
+    const hold = f.post('Bash', { output: 'x' }, { command: f.command(`--${use} red --json`) });
+    assert.match(hold.hookSpecificOutput.additionalContext, /HOLD/);
+    assert.doesNotMatch(hold.hookSpecificOutput.additionalContext, new RegExp(`--${other}|另一家`));
+    denied(f.pre('Agent'));
+  });
+  test(`use=${use}：缺 READY 的提示用这一家的示例命令`, t => {
+    const f = single(t);
+    f.prepare();
+    const reason = f.pre('Agent').hookSpecificOutput.permissionDecisionReason;
+    assert.match(reason, new RegExp(`--${use} green --json`));
+    assert.doesNotMatch(reason, new RegExp(`--${other}`));
+  });
+  test(`use=${use}：卡里 manager 写另一家拒绝写入，写这一家或省略可以`, t => {
+    const f = single(t);
+    f.prepare();
+    const file = path.join(f.local, 'task-cards', 'second.json');
+    denied(f.write(file, { ...card(), manager: other }), /manager/);
+    assert.deepEqual(f.write(file, { ...card(), manager: use }), {});
+    assert.deepEqual(f.write(file, card()), {});
+  });
+}

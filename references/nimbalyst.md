@@ -194,7 +194,7 @@ setup 不写任何文件，不更改全局配置。用户确认宿主支持此�
 ## hook 行为与回执
 
 - hook 只在用户手动启用的项目里生效，不读 `start`，也听不懂“直接做”。启用后，没有有效 READY 时普通写入类工具会被拒绝；不想拦截就把 `enabled` 改为 false 或移除该项目的 hook。
-- 只用一家（`config.json` 的 `use` 为 claude 或 codex）时，hook 不要求另一家：拒绝提示里的示例命令改用这一家的 `--claude` 或 `--codex`，卡里 `manager` 写另一家会拒绝写入。
+- 只用一家（合并后的 `use` 为 claude 或 codex）时，hook 不要求另一家：拒绝提示里的示例命令改用这一家的 `--claude` 或 `--codex`，卡里 `manager` 写另一家会拒绝写入。
 - 所有事件有 agent_id 时输出 `{}`，子代理不重走经理流程。agent_type 单独出现不豁免。
 - SessionStart 通过 additionalContext 提示补齐缺失偏好；brief 有效时提示沿用并按消息类型处理。
 - UserPromptSubmit 新建 turnId，保存 promptHash，保留上一个 READY 的 activeTurnId；提示本轮标识、priorTurnId 和分类文件绝对路径。
@@ -206,7 +206,8 @@ setup 不写任何文件，不更改全局配置。用户确认宿主支持此�
 - 卡和 --usage 额度文件须是已存在的普通文件。路径解析出错按非路由处理。
 - 项目路径与 skill 安装路径均按上述规则解析。路径含 $ 或反引号时，提示命令用单引号；同时含单引号时提示换路径。路径含弯引号时提示换路径。
 - 拒绝重复选项。形似路由的其他命令按普通命令处理，不生成回执。
-- hook 按同样参数重新调用 decide，不相信命令输出。每次路由尝试先原子写本轮 revoked 标记，再删除当前和活动回执，清除 activeTurnId。HOLD 或 brief、卡无效时保持撤销。READY 写新回执并设为活动轮次。
+- hook 与命令行都通过 `loadConfig()` 读取 `config.json` 和可选的 `config.local.json`。个人设置优先，拒绝提示也按合并后的 `use` 生成。
+- hook 按同样参数重新调用 decide，不相信命令输出。每次路由尝试先原子写本轮 revoked 标记，再删除当前和活动回执，清除 activeTurnId。HOLD 或 brief、卡无效时保持撤销。READY 写新回执并设为活动轮次。自动档位按复算时的本机列表选择，回执记录确切名字。用 `node scripts/route.cjs --models` 查看当前列表。
 - 继承回执带 inherited:true。本轮存在 revoked 标记时禁止继承，该轮已有的继承回执也失效，下一轮无法沿用。同轮重新路由 READY 写非继承回执，保留标记也可使用。之后再 HOLD 会删除回执。
 
 回执字段为 sessionId（会话哈希）、turnId、cardPath（真实绝对路径）、cardHash、briefHash、taskId、phaseId、executionPlan.mode、provider、model、time（毫秒时间）。脚本执行的 model 为 null。
@@ -223,7 +224,7 @@ setup 不写任何文件，不更改全局配置。用户确认宿主支持此�
   "phaseId": "index-1",
   "executionPlan": { "mode": "worker" },
   "provider": "codex",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.2-sol",
   "time": 1800000000000
 }
 ```

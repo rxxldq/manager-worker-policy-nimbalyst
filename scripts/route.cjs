@@ -1,12 +1,14 @@
 'use strict';
 
-// Node 18+, zero dependencies. Reading configuration and explicit inputs only.
+// Node 18+, zero dependencies.
 const fs = require('node:fs');
 const path = require('node:path');
-// Defer malformed/missing file diagnostics to the CLI's guarded reader.
-let defaultConfig;
-try { defaultConfig = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.json'), 'utf8')); }
-catch { defaultConfig = undefined; }
+const os = require('node:os');
+
+function defaultConfig() {
+  try { return loadConfig(); } catch { return undefined; }
+}
+
 const providers = ['claude', 'codex'];
 const uses = ['both', ...providers];
 const tiers = ['main', 'top', 'light'];
@@ -19,6 +21,107 @@ const percentage = value => typeof value === 'number' && Number.isFinite(value) 
 const useOf = config => (config?.use === undefined ? 'both' : config.use);
 const activeOf = config => (useOf(config) === 'both' || !uses.includes(useOf(config)) ? providers : [useOf(config)]);
 
+function loadConfig(dir = path.join(__dirname, '..')) {
+  const base = readJson(path.join(dir, 'config.json'), 'config.json');
+  if (!object(base)) throw new Error('config.json 必须是 JSON 对象。');
+  const local = readJson(path.join(dir, 'config.local.json'), 'config.local.json', true);
+  if (local === undefined) return base;
+  if (!object(local)) throw new Error('config.local.json 必须是 JSON 对象。');
+
+  const merged = { ...base, ...local };
+  for (const key of ['providers', 'thresholds']) {
+    if (!object(local[key]) || !object(base[key])) continue;
+    merged[key] = { ...base[key], ...local[key] };
+    for (const [group, values] of Object.entries(local[key])) {
+      if (object(values) && Object.hasOwn(base[key], group) && object(base[key][group])) {
+        merged[key][group] = { ...base[key][group], ...values };
+      }
+    }
+  }
+  return merged;
+}
+
+function readModelList() {
+  const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  const cache = readJson(path.join(home, 'models_cache.json'), 'models_cache.json');
+  return Array.isArray(cache?.models) ? cache.models : null;
+}
+
+function visibleModels(readModels) {
+  let list;
+  try {
+    const data = readModels();
+    list = Array.isArray(data) ? data : data?.models;
+  } catch (error) {
+    return { error: error instanceof SyntaxError ? 'models_cache.json 不是有效 JSON' : '无法读取 models_cache.json' };
+  }
+  const valid = Array.isArray(list) ? list.filter(item => nonempty(item?.slug) && nonempty(item.visibility)) : [];
+  if (!valid.length) return { error: 'models_cache.json 结构无效' };
+  return { slugs: valid.filter(item => item.visibility === 'list').map(item => item.slug) };
+}
+
+function parseSlug(slug) {
+  const match = /^gpt-([0-9]+(?:\.[0-9]+)*)-([a-z0-9]+)$/.exec(slug);
+  return match && { version: match[1].split('.').map(BigInt), family: match[2] };
+}
+
+function newer(left, right) {
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const a = left[i] ?? 0n;
+    const b = right[i] ?? 0n;
+    if (a !== b) return a > b;
+  }
+  return false;
+}
+
+function resolveModels(config, readModels, inspect = false) {
+  const slots = [];
+  for (const provider of activeOf(config)) {
+    for (const tier of tiers) {
+      const raw = config.providers[provider][tier];
+      if (raw === undefined) continue;
+      const family = raw.startsWith('latest:') ? raw.slice(7) : null;
+      slots.push({ provider, tier, raw, family, model: family ? null : raw });
+    }
+  }
+  const automatic = slots.filter(slot => slot.family);
+  const list = inspect || automatic.length ? visibleModels(readModels) : {};
+  const latest = new Map();
+  for (const slug of list.slugs || []) {
+    const parsed = parseSlug(slug);
+    if (!parsed) continue;
+    const best = latest.get(parsed.family);
+    if (!best || newer(parsed.version, best.version)) {
+      latest.set(parsed.family, { slug, version: parsed.version });
+    }
+  }
+  for (const slot of automatic) {
+    slot.model = latest.get(slot.family)?.slug ?? null;
+    if (!slot.model) slot.error = list.error || '列表中没有该系列的可见模型';
+  }
+  const names = slots.map(slot => slot.model).filter(Boolean);
+  return { slots, list, duplicate: new Set(names).size !== names.length };
+}
+
+const duplicateReason = '解析后的模型名称必须互不重复。';
+const updateList = '运行一次 `codex debug models` 让 Codex 更新列表后重跑；仍没有就更新 Codex，或把这一档写成确切名字。';
+const problemFor = slot => `${slot.provider}.${slot.tier}（${slot.raw}）${slot.error}。`;
+
+function showModels(config) {
+  const errors = configProblems(config);
+  if (errors.length) {
+    console.error('CONFIG_INVALID: ' + errors.join(' '));
+    return 2;
+  }
+  const { slots, list, duplicate } = resolveModels(config, readModelList, true);
+  for (const slot of slots) {
+    console.log(`${slot.provider}.${slot.tier}: ${slot.raw} → ${slot.model || slot.error}`);
+  }
+  console.log('Codex 可见模型: ' + (list.error || list.slugs.join(', ') || '无'));
+  if (duplicate) console.error('CONFIG_INVALID: ' + duplicateReason);
+  return duplicate || slots.some(slot => !slot.model) ? 2 : 0;
+}
+
 function configProblems(config) {
   if (!object(config)) return ['config 必须是 JSON 对象。'];
   const errors = [];
@@ -28,15 +131,16 @@ function configProblems(config) {
   const active = activeOf(config);
   const goodName = name => nonempty(name) && name === name.trim() && !/\s/.test(name);
   for (const provider of active) {
-    for (const tier of ['main', 'top']) {
+    for (const tier of tiers) {
       const name = config.providers?.[provider]?.[tier];
-      if (!goodName(name)) errors.push(`providers.${provider}.${tier} 请填无空白的模型名称。`);
+      if (tier === 'light' && name === undefined) continue;
+      const key = `providers.${provider}.${tier}`;
+      if (typeof name === 'string' && name.startsWith('latest:')) {
+        if (provider !== 'codex') errors.push(`${key} 请用 opus 等 Claude 别名，版本跟随宿主。`);
+        else if (!/^latest:[a-z0-9]+$/.test(name)) errors.push(`${key} 的系列名只能用小写字母和数字。`);
+      }
+      if (!goodName(name)) errors.push(`${key} 请填无空白的模型名称。`);
       else names.push(name);
-    }
-    const light = config.providers?.[provider]?.light;
-    if (light !== undefined) {
-      if (!goodName(light)) errors.push(`providers.${provider}.light 请填无空白的模型名称，或省略。`);
-      else names.push(light);
     }
   }
   if (new Set(names).size !== names.length) errors.push('模型名称必须互不重复，以便确定供应商和档位。');
@@ -97,7 +201,7 @@ function cardProblems(card) {
   return errors;
 }
 
-function levelFor(sample, thresholds = defaultConfig?.thresholds) {
+function levelFor(sample, thresholds = defaultConfig()?.thresholds) {
   if (!thresholds || !['yellow', 'red', 'yellowRecovery', 'redRecovery'].every(group =>
     ['h5', 'd7'].every(window => percentage(thresholds[group]?.[window])))) return 'unknown';
   if (!object(sample) || !percentage(sample.h5) || !percentage(sample.d7) ||
@@ -113,7 +217,7 @@ function levelFor(sample, thresholds = defaultConfig?.thresholds) {
   return 'green';
 }
 
-function decide(card, config = defaultConfig, usage = {}, overrides = {}) {
+function decide(card, config = defaultConfig(), usage = {}, overrides = {}, readModels = readModelList) {
   const knownUsage = {};
   const result = (status, code, provider, model, reason, next = '', extra = {}) =>
     ({ status, code, provider, model, reason, next, usage: knownUsage, ...extra });
@@ -121,12 +225,12 @@ function decide(card, config = defaultConfig, usage = {}, overrides = {}) {
   const cardErrors = cardProblems(card);
   if (cardErrors.length) return hold('CARD_INVALID', cardErrors.join(' '), '逐项修改任务卡后重跑。');
   const configErrors = configProblems(config);
-  if (configErrors.length) return hold('CONFIG_INVALID', configErrors.join(' '), '修正 config.json 后重跑。');
+  if (configErrors.length) return hold('CONFIG_INVALID', configErrors.join(' '), '检查 config.local.json 和 config.json 后重跑。');
   const use = useOf(config);
   const single = use !== 'both';
   if (single && card.manager !== undefined && card.manager !== use) {
-    return hold('CARD_INVALID', `config.json 只启用 ${use}（use=${use}），manager 写了 ${card.manager}。`,
-      `把 manager 改成 ${use} 或省略；要两家都用，改 config.json 的 use。`);
+    return hold('CARD_INVALID', `当前只启用 ${use}（use=${use}），manager 写了 ${card.manager}。`,
+      `把 manager 改成 ${use} 或省略；要两家都用，改 config.local.json 的 use。`);
   }
   for (const provider of providers) {
     knownUsage[provider] = overrides[provider] !== undefined
@@ -141,24 +245,35 @@ function decide(card, config = defaultConfig, usage = {}, overrides = {}) {
   if (nonempty(card.existingScript)) {
     return ready('script', null, '优先复用既有脚本；不检查额度，不执行脚本。', { executor: 'script' });
   }
+  const { slots, list, duplicate } = resolveModels(config, readModels);
+  if (duplicate) return hold('CONFIG_INVALID', duplicateReason, '修改 config.local.json 中重复的名字。');
+  const missing = slot => hold('MODEL_LIST_UNAVAILABLE', problemFor(slot), updateList);
+  const select = (provider, tier, reason) => {
+    const slot = slots.find(entry => entry.provider === provider && entry.tier === tier);
+    return slot.model ? ready(provider, slot.model, reason) : missing(slot);
+  };
   let requested;
   if (card.requestedModel !== undefined) {
-    const named = list => {
-      for (const provider of list) {
-        for (const tier of tiers) {
-          if (config.providers?.[provider]?.[tier] === card.requestedModel) return { provider, tier };
+    const name = card.requestedModel;
+    requested = slots.find(slot => slot.model === name) || slots.find(slot => slot.raw === name);
+    if (!requested) {
+      const parsed = parseSlug(name);
+      const familySlot = parsed && slots.find(slot => slot.family === parsed.family);
+      if (familySlot && list.slugs?.includes(name)) {
+        if (familySlot.tier === 'top') {
+          return hold('MODEL_UNSUPPORTED', `自动顶档只用最新一代，当前是 ${familySlot.model}。`,
+            `改用 ${familySlot.model} 或 ${familySlot.raw}。确实要旧版，就在 config.local.json 把 providers.${familySlot.provider}.top 固定为 ${name}。`);
         }
-      }
-      return undefined;
-    };
-    requested = named(activeOf(config));
-    if (!requested && single && named(providers.filter(provider => provider !== use))) {
-      return hold('MODEL_UNSUPPORTED', `指定模型属于另一家；config.json 当前只启用 ${use}（use=${use}）。`,
-        '改任务卡里的 requestedModel，或把 config.json 的 use 改成 both。');
+        requested = { ...familySlot, model: name };
+      } else if (list.error) return missing(familySlot || slots.find(slot => slot.family));
+    }
+    if (requested && !requested.model) return missing(requested);
+    if (!requested && single && tiers.some(tier => config.providers?.[use === 'claude' ? 'codex' : 'claude']?.[tier] === name)) {
+      return hold('MODEL_UNSUPPORTED', `指定模型属于另一家；当前只启用 ${use}（use=${use}）。`,
+        '改任务卡里的 requestedModel，或把 config.local.json 的 use 改成 both。');
     }
     if (!requested) {
-      const count = activeOf(config).flatMap(provider => tiers.filter(tier => config.providers[provider][tier] !== undefined)).length;
-      return hold('MODEL_UNSUPPORTED', `指定模型不在 config.json ${count === 4 ? '的四个' : '配置的'}模型中。`, '核对宿主支持的模型并修改配置或任务卡，不自动替换。');
+      return hold('MODEL_UNSUPPORTED', `指定模型不在当前配置的 ${slots.length} 个模型中。`, '核对宿主支持的模型并修改配置或任务卡，不自动替换。');
     }
     if (unavailable(requested.provider)) {
       return hold('REQUESTED_MODEL_UNAVAILABLE', '指定模型的供应商为 red 或 unknown；保留指定模型。', nextFor(requested.provider));
@@ -184,24 +299,24 @@ function decide(card, config = defaultConfig, usage = {}, overrides = {}) {
     const reason = knownUsage[provider] === 'green'
       ? '顶档入口成立，供应商为 green；证据仍须经理核实。'
       : '顶档入口成立，供应商为 yellow 且任务为高风险；证据仍须经理核实。';
-    return ready(provider, config.providers[provider].top, reason);
+    return requested ? ready(provider, requested.model, reason) : select(provider, 'top', reason);
   }
-  if (requested) return ready(requested.provider, card.requestedModel, '遵守用户指定模型，不自动替换。');
+  if (requested) return ready(requested.provider, requested.model, '遵守用户指定模型，不自动替换。');
   if (single) {
     const names = config.providers[use];
     if (card.risk === 'high') {
       if (unavailable(use)) return hold('HIGH_RISK_WAIT', `高风险使用 ${use} 的顶档，当前额度为 ${knownUsage[use]}；不降档。`, nextFor(use));
-      return ready(use, names.top, `单家模式（use=${use}）：高风险使用 ${use} 里最强的顶档，不降档，不需要 topTrigger。`);
+      return select(use, 'top', `单家模式（use=${use}）：高风险使用 ${use} 里最强的顶档，不降档，不需要 topTrigger。`);
     }
     if (unavailable(use)) return hold('NO_WORKER_AVAILABLE', `${use} 额度为 ${knownUsage[use]}，暂停新模型任务。`, nextFor(use));
     const light = card.risk === 'low' && ['mechanical', 'implementation'].includes(card.kind);
-    if (light && names.light) return ready(use, names.light, `单家模式（use=${use}）：低风险的机械或实施任务使用轻档。`);
-    return ready(use, names.main, `单家模式（use=${use}）：${light ? '没有配置轻档，使用主力。' : '该任务使用主力。'}`);
+    if (light && names.light) return select(use, 'light', `单家模式（use=${use}）：低风险的机械或实施任务使用轻档。`);
+    return select(use, 'main', `单家模式（use=${use}）：${light ? '没有配置轻档，使用主力。' : '该任务使用主力。'}`);
   }
   if (card.risk === 'high') {
     const provider = config.highRiskWorker;
     if (unavailable(provider)) return hold('HIGH_RISK_WAIT', '高风险主力不可用；不跨供应商、不降档。', nextFor(provider));
-    return ready(provider, config.providers[provider].main, '高风险使用指定供应商主力，不因额度降档。');
+    return select(provider, 'main', '高风险使用指定供应商主力，不因额度降档。');
   }
   const preferred = config.workerPreference;
   const other = preferred === 'claude' ? 'codex' : 'claude';
@@ -214,20 +329,24 @@ function decide(card, config = defaultConfig, usage = {}, overrides = {}) {
       return hold('NO_WORKER_AVAILABLE', '两家均为 red 或 unknown，暂停新模型任务。', next.length ? next.join(' ') : '等待额度恢复，在下一任务边界重跑。');
     }
   }
-  return ready(selected, config.providers[selected].main,
+  return select(selected, 'main',
     selected === preferred ? '低/中风险使用首选主力。' : '低/中风险按额度改派另一家主力。');
 }
 
-function readJson(file, label) {
+function readJson(file, label, optional = false) {
   let source;
   try { source = fs.readFileSync(file, 'utf8'); }
-  catch { throw new Error(`${label}读不了；请检查路径和读取权限。`); }
+  catch (error) {
+    if (optional && error.code === 'ENOENT') return undefined;
+    throw Object.assign(new Error(`${label}读不了；请检查路径和读取权限。`), { code: error.code });
+  }
   try { return JSON.parse(source.replace(/^\uFEFF/, '')); }
-  catch { throw new Error(`${label}不是有效 JSON；请检查语法。`); }
+  catch { throw new SyntaxError(`${label}不是有效 JSON；请检查语法。`); }
 }
 
 function main(args) {
   try {
+    if (args.length === 1 && args[0] === '--models') return showModels(loadConfig());
     let cardFile;
     let usageFile;
     let json = false;
@@ -253,7 +372,7 @@ function main(args) {
     }
     if (!cardFile) throw new Error('缺少任务卡文件。');
     const card = readJson(cardFile, '任务卡');
-    const config = readJson(path.join(__dirname, '..', 'config.json'), '配置');
+    const config = loadConfig();
     const usage = usageFile ? readJson(usageFile, '额度文件') : {};
     const answer = decide(card, config, usage, overrides);
     process.stdout.write((json ? JSON.stringify(answer) : answer.status === 'READY'
@@ -261,10 +380,10 @@ function main(args) {
       : `HOLD ${answer.code}: ${answer.reason} Next: ${answer.next}`) + '\n');
     return answer.status === 'READY' ? 0 : 2;
   } catch (error) {
-    process.stderr.write(`错误：${error.message}\n用法：node scripts/route.cjs <card.json> [--usage usage.json] [--claude green|yellow|red] [--codex green|yellow|red] [--json]\n`);
+    process.stderr.write(`错误：${error.message}\n用法：node scripts/route.cjs <card.json> [--usage usage.json] [--claude green|yellow|red] [--codex green|yellow|red] [--json]\n      node scripts/route.cjs --models\n`);
     return 1;
   }
 }
 
-module.exports = { decide, levelFor };
+module.exports = { decide, levelFor, loadConfig };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

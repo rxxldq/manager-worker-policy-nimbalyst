@@ -128,13 +128,13 @@ It does not read the meaning of a message. It cannot prove that a model was call
 
 ## When it starts
 
-The manager and worker split applies to large tasks only. Ordinary chat, questions and one-step edits never start it and never trigger a question. The `start` setting in `config.json` decides what happens on a large task:
+The manager and worker split applies to large tasks only. Ordinary chat, questions and one-step edits never start it and never trigger a question. The manager checks `start` in `config.local.json` first, then in `config.json` if missing. It controls what happens on a large task:
 
 - `ask`: the default, also used when the line is missing. On a large task it asks once, "Split this task between a manager and workers, or should I do it directly?" It asks once per conversation.
 - `auto`: starts right away and says so in one sentence. You can say "do it directly" at any time to leave.
 - `manual`: starts only when you ask for it, for example "split this up" or "act as manager".
 
-To change it, edit the `start` line in `config.json`, for example `"start": "auto"`. What you say in the moment wins over the setting. Saying "split this up" starts it without another question, and saying "do it directly" keeps it off for the rest of the conversation.
+For automatic startup, create `config.local.json` in the skill folder with `{"start":"auto"}`. If it exists, change only that entry. What you say in the moment wins over the setting. Saying "split this up" starts it without another question, and saying "do it directly" keeps it off for the rest of the conversation.
 
 It does not change your answer style, and it does not override your own CLAUDE.md, AGENTS.md, project rules or permissions. If they conflict, yours win.
 
@@ -142,13 +142,13 @@ The optional hook applies only in projects where you enabled it. It does not rea
 
 ## One provider is enough
 
-Using both providers is the default, and a `config.json` without a `use` line means both. If you use only one, add a `use` line (or change the existing one) and leave the rest:
+Both providers are on by default. For Codex alone, put this in `config.local.json`. If you already have settings there, change only `use`:
 
 ```json
-"use": "codex"
+{"use": "codex"}
 ```
 
-`use` takes `both`, `claude` or `codex`. When the line is missing, the manager asks which providers you use and writes it for you. Once it is there, nothing is asked again, and `"use": "both"` is a valid answer. With one provider:
+`use` takes `both`, `claude` or `codex`. If both files omit `use`, the manager asks which providers you use and saves the answer in `config.local.json`. Once it is there, nothing is asked again, and `"use": "both"` is a valid answer. With one provider:
 
 - The router checks only that provider's usage and models. The other provider's model names can stay empty, and `workerPreference` and `highRiskWorker` are ignored.
 - The model in your current session is the manager. It plans, dispatches and accepts. The workers are other models from the same provider.
@@ -164,7 +164,7 @@ The settings used for each risk level. Replace `<provider>` with `claude` or `co
 | Medium risk, and low-risk planning or review | Main | `providers.<provider>.main` |
 | High risk | Top, never downgraded, no top-tier entry evidence needed | `providers.<provider>.top` |
 
-Example 1, Codex only. Set `use` to `codex`. You only give the Codex usage level. The output below comes from a real run:
+Example 1, Codex only. Set `use` to `codex`. You only give the Codex usage level. This is the actual output from 2026-12-28. Model names depend on your local list.
 
 ```sh
 node scripts/route.cjs examples/nimbalyst/task-card.json --codex green
@@ -184,7 +184,7 @@ node scripts/route.cjs examples/nimbalyst/task-card.json
 HOLD NO_WORKER_AVAILABLE: codex 额度为 unknown，暂停新模型任务。 Next: 请用户查看 codex 额度后加 --codex green|yellow|red，或提供有效 --usage 文件。
 ```
 
-Example 2, Claude only. Set `use` to `claude`. You only give the Claude usage level:
+Example 2, Claude only. Put `{"use":"claude"}` in your local file. You only give the Claude usage level:
 
 ```sh
 node scripts/route.cjs examples/nimbalyst/task-card.json --claude green
@@ -206,14 +206,14 @@ You can say things like this to the AI:
 
 The rules and field details are in [SKILL.md](SKILL.md) and the [Nimbalyst conventions](references/nimbalyst.md).
 
-Try the router from the skill root. The output below comes from a real run. It only decides who can take the task, and it does not create the files described in the example card:
+Try the router from the skill root. This is the actual output with the defaults on 2026-12-28. The local list gave `gpt-6.2-sol` for main, `gpt-6.3-astra` for top and `gpt-6-luna` for light. Names depend on your local list. It only decides who can take the task, and it does not create the files described in the example card:
 
 ```sh
 node scripts/route.cjs examples/nimbalyst/task-card.json --codex green
 ```
 
 ```text
-READY codex gpt-6.1-sol | 低/中风险使用首选主力。
+READY codex gpt-6.2-sol | 低/中风险使用首选主力。
 ```
 
 Fill in your own task with the [task card guide](references/task-card.md).
@@ -229,53 +229,27 @@ For Codex, keep `--sandbox workspace-write`, use `--sandbox read-only` for read-
 
 ## Switch to a new model
 
-1. Run `codex debug models` to see which models your local Codex supports. The output is JSON, and `slug` is the model name. This was checked with codex-cli 0.177.4. If the model is missing, update Codex first. Claude aliases such as `sonnet` and `opus` follow the version selected by the host and usually need no change.
-2. Open `config.json` in the skill folder and edit the matching name. Each slot takes one name, with no fallback list.
+By default the router picks the highest visible version in each Codex family. Once Codex updates the local list, the next routing decision uses the new version. A task keeps its model until it ends. You usually need no edits. Run this from the skill folder to see each slot and all visible Codex names:
 
-   | Setting | Tier |
-   |---|---|
-   | `providers.claude.main` | Main |
-   | `providers.claude.top` | Top |
-   | `providers.claude.light` | Light, optional |
-   | `providers.codex.main` | Main |
-   | `providers.codex.top` | Top |
-   | `providers.codex.light` | Light, optional |
+```sh
+node scripts/route.cjs --models
+```
 
-   Change only the names in the `providers` section. Keep the rest of the file as it is.
+To pin the Codex main model, put its exact name in `config.local.json`:
 
-   For example, to switch Codex top from `gpt-6-astra` to `gpt-6.3-astra`, use this providers section:
+```json
+{"providers": {"codex": {"main": "gpt-6.1-sol"}}}
+```
 
-   ```json
-   {
-     "providers": {
-       "claude": { "main": "sonnet", "top": "opus", "light": "haiku" },
-       "codex": { "main": "gpt-6.1-sol", "top": "gpt-6.3-astra", "light": "gpt-6-luna" }
-     }
-   }
-   ```
+Remove that entry to restore automatic selection. For a new family, change the part after `latest:` to its name in lowercase letters and digits. The defaults for main, top and light are `latest:sol`, `latest:astra` and `latest:luna`. Each slot takes one name with no fallback list. Enabled names must contain no whitespace and must be distinct before and after resolution.
 
-3. Run the tests: `node --test scripts/test-route.cjs`.
-4. Check the selected model: `node scripts/route.cjs examples/card.json --codex green`. This example card selects Codex main. To select top, use a card that meets a top-tier entry condition.
-5. To switch back, restore the old name and run the tests again.
-
-- All names must be distinct (a `light` name counts) and contain no spaces.
-- An old task card whose `requestedModel` names the replaced model returns `HOLD MODEL_UNSUPPORTED`. Update the name in the card too.
-- Choose the manager's model yourself in Claude Code or Codex. `config.json` does not control it. Changing top does not require changing the manager.
-
-The script does not call models. Passing tests do not prove that your account can use the model.
+A card can set `requestedModel` to the configured value or the resolved name. Automatic main and light slots keep the exact name of an older visible version in the same family. The automatic top slot uses only the latest version. An older request returns `HOLD MODEL_UNSUPPORTED`. To use that version, set `providers.codex.top` in `config.local.json` to its exact name. Claude aliases such as `sonnet` and `opus` follow the host. Choose the manager's model in the host separately.
 
 ### Upgrade from an older version
 
-For a git install, follow these steps in the skill folder:
+If you installed with Git and edited `config.json`, back it up outside the skill folder and run `git restore config.json`. Run `git pull`, then copy your changes from the backup into `config.local.json` beside the defaults. On future upgrades, just pull. Leave out old Codex names to get automatic updates.
 
-1. If you edited `config.json`, copy it outside the skill folder as a backup, then run `git checkout -- config.json` to restore it. Skip this step if you have not edited it.
-2. Run `git pull`.
-3. Compare with the backup and reapply your changes to the new `config.json`.
-4. Run `node --test scripts/test-route.cjs`.
-
-For a zip install, back up `config.json` first, download the latest release and overwrite the files, then follow steps 3 and 4.
-
-Upgrading to v1.2.0 needs no change to `config.json`. An old config without `use` and `light` still works and behaves as in v1.1.0. To use one provider only, see [One provider is enough](#one-provider-is-enough).
+For a zip install, back up your settings and keep `config.local.json` when overwriting the files. Move any old edits into that file too. Check the result with `node scripts/route.cjs --models`.
 
 ## Where the ideas came from
 
@@ -297,18 +271,28 @@ This project is independent work. It has no affiliation with Lauren Tan, Cursor 
 - The hook checks structure and bindings in its events. It is not system isolation and not tamper-proof. Codex has no equivalent block.
 - The router script checks card structure, entry fields and usage levels. It does not understand the task and cannot stop a manual bypass. The manager still verifies risk, capability, evidence and the hashes of the files under review.
 - You supply the usage levels, and the script does not update them.
-- The script reads no account credentials and makes no network calls. You track how often you used a top-tier model. Authorization stays with you and the host.
+- The router runs offline and never starts Codex. It uses only `slug` and `visibility` from `models[]` in `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`). It ignores credentials and `identity`. You track how often you used a top-tier model. Authorization stays with you and the host.
 - By default the hook keeps its state in `.manager-worker-policy/state` under your home folder. It holds hashes, identifiers, times, task card paths and dispatch results, with no question or answer text.
 - If information is missing or the chosen provider's usage is unknown, the script returns HOLD with the next step. It does not guess.
 - The router covers Claude and Codex only.
-- Model names go stale. The defaults come from the author's December 2026 setup and do not mean your host supports them. Check before dispatching.
+- Codex makes no public guarantee about the local list format. If it changes, affected tasks return `HOLD MODEL_LIST_UNAVAILABLE`. Run `codex debug models` once and retry. If the name is still missing, update Codex or pin a name.
+- A visible name does not guarantee account access. Prices and usage costs can change. Automatic selection compares version numbers only. It does not assess quality.
 - No controlled experiment was run, so there is no claim about tokens saved or quality gained.
 - `nimbalyst-local/` is a folder name this skill chose for itself.
 - READY means dispatchable. The host performs model calls, file edits and publishing. This skill grants no permission to push, publish, spend money or delete.
 
 ## Customize and test
 
-Edit `use`, the model names (including the optional `light`), workerPreference, highRiskWorker and thresholds in [config.json](config.json). Models and reasoning effort are chosen separately. Details are in the [model guide](references/models.md). For model changes, see [Switch to a new model](#switch-to-a-new-model).
+Put personal settings in `config.local.json` next to [config.json](config.json). Git ignores the local file. Override individual provider slots and threshold windows. Other top-level keys replace the entire value. The router validates `null` like any other value. This example prefers Claude for low and medium risk and sets the five-hour yellow threshold to 65%:
+
+```json
+{
+  "workerPreference": "claude",
+  "thresholds": {"yellow": {"h5": 65}}
+}
+```
+
+Models and reasoning effort are chosen separately. Details are in the [model guide](references/models.md). For model changes, see [Switch to a new model](#switch-to-a-new-model).
 
 ```sh
 node --test scripts/test-hook.cjs

@@ -1,6 +1,6 @@
 # 模型与额度
 
-当前模型名称以 [config.json](../config.json) 为准。下表列出配置项。使用前核对宿主支持情况。
+默认值见 [config.json](../config.json)。同目录的 `config.local.json` 可单独覆盖每家每档和每组阈值的各个窗口。其他顶层项整体替换。
 
 | 档位 | Claude | Codex | 用途 |
 |---|---|---|---|
@@ -45,15 +45,18 @@ Codex 主力保留主力强度设置，不凭其他模型的旧比较降强度�
 
 ## 换新模型
 
-1. 运行 `codex debug models` 查看本机支持的模型。输出是 JSON，`slug` 就是模型名；在 codex-cli 0.177.4 上核对过。列表里没有就先更新 Codex。Claude 的别名跟随宿主版本，一般不用改。
-2. 只改 [config.json](../config.json) 中对应的配置项，位置见开头表格。每个位置只填一个名字，没有备用列表；所有名字（填了的 `light` 也算）须互不重复且无空白。
-3. 运行 `node --test scripts/test-route.cjs`。
-4. 运行 `node scripts/route.cjs examples/card.json --codex green` 核对选中的模型。这条示例卡走 Codex 主力，顶档须用满足顶档入口的卡。
-5. 换回旧模型时，把名字改回去，再跑测试。
+运行 `node scripts/route.cjs --models` 查看各档的配置和实际名字，最后一行是可见的 Codex 名字。这个选项单独使用。各档都能解析退出 0，有缺项或配置值非法退出 2，参数或配置文件读取、语法、根对象错误退出 1。
 
-顶档只放该供应商最新一代里最高的模型，旧一代不作为顶档的备用。低于顶档系列的模型不算顶档；顶档不可用时返回 HOLD，不拿主力顶替。经理用什么模型由用户在宿主里单独选，不跟着顶档换，也不必用顶档。
+Codex 默认主力、顶档、轻档分别用 `latest:sol`、`latest:astra`、`latest:luna`。Codex 自己更新列表后，下次路由生效，同一任务中途不换。换系列时只改 `latest:` 后的小写字母和数字。Claude 填 `sonnet`、`opus` 等宿主别名。每档只填一个名字，没有备用列表。经理在宿主里单独选。
 
-旧任务卡的 `requestedModel` 若仍是被换掉的名字，会返回 `HOLD MODEL_UNSUPPORTED`，须一起修改。脚本不调用模型，测试通过不代表账号可用。完整示例和升级步骤见 [README](../README.md#换新模型)。
+2026-12-28 本机列表选出的主力、顶档、轻档分别是 `gpt-6.2-sol`、`gpt-6.3-astra`、`gpt-6-luna`。
+
+固定主力时在 `config.local.json` 填 `{"providers":{"codex":{"main":"gpt-6.1-sol"}}}`。删掉该项就恢复自动。旧版升级和备份见 [README](../README.md#从旧版升级)。
+
+- 路由离线运行，不启动 Codex。从 `$CODEX_HOME/models_cache.json`（默认 `~/.codex/models_cache.json`）只取 `models[]` 的 `slug` 和 `visibility`。只选 `list` 且全名符合 `gpt-数字版本-系列` 的项。按段比较数字，6.10 高于 6.9，6 和 6.0 相等。可见性不保证账号能调用。价格和额度消耗可能变化，脚本只比较版本，不判断质量。
+- 跳过缺少 `slug` 或 `visibility` 的条目。`models` 不是数组或没有有效条目时，列表结构无效。文件缺失、损坏、结构无效或系列缺失时，选到对应档位才返回 `HOLD MODEL_LIST_UNAVAILABLE`。运行一次 `codex debug models` 让 Codex 更新列表后重跑。仍没有就更新 Codex 或写确切名字。固定配置、只用 Claude 和复用脚本的路由都跳过列表。
+- `requestedModel` 接受实际名字和配置原值。自动主力和轻档保留同系列可见旧版的原名。自动顶档只用最新一代。指定旧版即使有入口证据也返回 `HOLD MODEL_UNSUPPORTED`。要用旧版，在 `config.local.json` 的 `providers.codex.top` 写确切名字，仍按顶档规则派发。列表读不了时，无法确认的请求返回 `MODEL_LIST_UNAVAILABLE`。其他未匹配的请求返回 `MODEL_UNSUPPORTED`。
+- 启用档位的原值和解析后的名字分别查重，重复就返回 `CONFIG_INVALID`。
 
 ## 额度三档与回落
 
@@ -77,7 +80,7 @@ Codex 主力保留主力强度设置，不凭其他模型的旧比较降强度�
 
 ## 输入、决策顺序与命令
 
-用用户查看后提供的档位，或显式提供 usage 文件。脚本不联网、不读取凭据或自动抓取额度。无数据、旧快照或无法确认新鲜度时按 unknown；文件数值不合法或缺失也是 unknown。建议只使用任务边界刚查看的数据。usage 格式：
+用用户查看后提供的档位，或显式提供 usage 文件。脚本不联网，不读取凭据或自动抓取额度。模型列表的读取范围见上文。无数据、旧快照或无法确认新鲜度时按 unknown；文件数值不合法或缺失也是 unknown。建议只使用任务边界刚查看的数据。usage 格式：
 
 ```json
 {
@@ -100,4 +103,4 @@ node scripts/route.cjs examples/card.json --usage usage.json --claude green --js
 
 READY 退出码 0，HOLD 退出码 2，用法错误、文件无法读取或 JSON 语法错误退出码 1。`--json` 的决策结果含 status、code、provider、model、reason、next、usage；脚本路径还含 executor=script，provider=script、model=null。脚本不验证 existingScript 是否存在或安全，经理须核对后执行。
 
-config 的 `use` 可选 both / claude / codex，缺省为 both。没有 `use` 表示还没问过用哪几家，写了（包括 both）就不再问；`start` 可选 ask / auto / manual，缺省为 ask，只决定何时启用，不影响路由，其他值 HOLD CONFIG_INVALID；`light` 可选，没填视为没有轻档。thresholds 含 yellow、red、yellowRecovery、redRecovery，每项含 h5/d7。各窗口须满足 yellowRecovery < yellow ≤ redRecovery < red，数值限 0–100；启用的模型名（含填了的 `light`）须非空、无空白且互不重复，只用一家时只检查这一家。workerPreference 和 highRiskWorker 仅 claude/codex，只用一家时忽略。修改配置后运行 `node --test scripts/test-route.cjs`。
+config 的 `use` 可选 both / claude / codex，缺省为 both。两个文件都没有 `use` 表示还没问过用哪几家，写了（包括 both）就不再问；`start` 可选 ask / auto / manual，缺省为 ask，只决定何时启用，不影响路由，其他值 HOLD CONFIG_INVALID；`light` 可选，没填视为没有轻档。thresholds 含 yellow、red、yellowRecovery、redRecovery，每项含 h5/d7。各窗口须满足 yellowRecovery < yellow ≤ redRecovery < red，数值限 0–100；启用的模型名（含填了的 `light`）须非空、无空白且互不重复，只用一家时只检查这一家。workerPreference 和 highRiskWorker 仅 claude/codex，只用一家时忽略。修改配置后运行 `node --test scripts/test-route.cjs`。

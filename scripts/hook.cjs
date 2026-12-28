@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { decide } = require('./route.cjs');
+const { decide, loadConfig } = require('./route.cjs');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = value => typeof value === 'string' && value.trim().length > 0;
@@ -282,7 +282,7 @@ function evaluate(input, options = {}) {
       throw error;
     }
     if (!answered || !briefValid || cardProblems(card).length || (card.status !== undefined && card.status !== 'active')) return context(event, '未记录 READY；先修好需求记录和活动任务卡，再重新路由。');
-    const result = decide(card, read(path.join(__dirname, '..', 'config.json')), route.usage ? read(route.usage) : {}, route.overrides);
+    const result = decide(card, retry(() => loadConfig()), route.usage ? read(route.usage) : {}, route.overrides);
     if (result.status !== 'READY') return context(event, `HOLD，当前轮回执已失效。${result.reason} ${result.next}`);
     atomic(file, { sessionId, turnId: state.turnId, cardPath: route.cardPath, cardHash: hash(bytes), briefHash, taskId: card.id, phaseId: card.phaseId, executionPlan: { mode: card.executionPlan.mode }, provider: result.provider, model: result.model, time: Date.now() });
     state.activeTurnId = state.turnId;
@@ -345,7 +345,7 @@ function evaluate(input, options = {}) {
   if (!quotedRoute || !quotedCard) return deny('当前轮缺有效 READY。路径含弯引号，或同时含单引号和 $ 或反引号，请换路径后重新路由。');
   // With a single enabled provider the example names that provider; otherwise it keeps the original wording.
   let hintUse = 'codex';
-  try { const use = read(path.join(__dirname, '..', 'config.json')).use; if (use === 'claude' || use === 'codex') hintUse = use; } catch { /* keep default */ }
+  try { const use = retry(() => loadConfig()).use; if (use === 'claude' || use === 'codex') hintUse = use; } catch { /* keep default */ }
   const routeHint = `node ${quotedRoute} ${quotedCard} --${hintUse} green --json`;
   return deny(`当前轮缺有效 READY。先用 Write 保存合法活动任务卡，再按实际额度运行：${routeHint}\n命令单独执行，不加连接符、重定向或变量。`);
 }

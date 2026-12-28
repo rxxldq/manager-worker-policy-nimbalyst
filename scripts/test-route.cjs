@@ -5,10 +5,23 @@ const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
-const { decide, levelFor } = require('./route.cjs');
+
 // Tests build their own config, so editing the shipped `use` does not affect them.
 const shipped = require('../config.json');
 const config = { ...JSON.parse(JSON.stringify(shipped)), use: 'both' };
+config.providers.codex = { main: 'gpt-6.3-sol', top: 'gpt-6.3-astra', light: 'gpt-6-luna' };
+// The CLI runs from a copy next to a constructed config.json, so the shipped `use` never matters.
+const installs = [];
+process.on('exit', () => { for (const dir of installs) fs.rmSync(dir, { recursive: true, force: true }); });
+function install(cfg) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-cli-'));
+  installs.push(dir);
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  fs.copyFileSync(path.join(__dirname, 'route.cjs'), path.join(dir, 'scripts', 'route.cjs'));
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(cfg));
+  return path.join(dir, 'scripts', 'route.cjs');
+}
+const { decide, levelFor, loadConfig } = require(install(config));
 const M = {
   claudeMain: config.providers.claude.main, claudeTop: config.providers.claude.top,
   codexMain: config.providers.codex.main, codexTop: config.providers.codex.top
@@ -238,21 +251,10 @@ test('使用配置阈值和模型，不修改输入；直接档位优先', () =>
 });
 
 const root = path.join(__dirname, '..');
-// The CLI runs from a copy next to a constructed config.json, so the shipped `use` never matters.
-const installs = [];
-process.on('exit', () => { for (const dir of installs) fs.rmSync(dir, { recursive: true, force: true }); });
-function install(cfg) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-cli-'));
-  installs.push(dir);
-  fs.mkdirSync(path.join(dir, 'scripts'));
-  fs.copyFileSync(path.join(__dirname, 'route.cjs'), path.join(dir, 'scripts', 'route.cjs'));
-  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(cfg));
-  return path.join(dir, 'scripts', 'route.cjs');
-}
 const cliFor = cfg => {
   const script = install(cfg);
   return (args, input) => {
-    const child = spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8', input });
+    const child = spawnSync(process.execPath, [script, ...args], { cwd: root, env: { ...process.env, CODEX_HOME: path.dirname(script) }, encoding: 'utf8', input });
     assert.ifError(child.error); // Never skip or weaken subprocess checks when the sandbox denies them.
     assert.doesNotMatch(child.stderr, /\n\s+at /);
     return child;
@@ -326,7 +328,7 @@ test('CLI：缺字段配置 HOLD，配置读取或 JSON 语法错误为 1，无�
       options.push('--usage', usageFile);
     }
     const child = spawnSync(process.execPath, [script, path.resolve(root, 'examples/card.json'), '--json', ...options],
-      { cwd: root, encoding: 'utf8' });
+      { cwd: root, env: { ...process.env, CODEX_HOME: path.dirname(script) }, encoding: 'utf8' });
     assert.ifError(child.error);
     assert.equal(child.status, expected, child.stderr);
     assert.doesNotMatch(child.stderr, /\n\s+at /);
@@ -619,4 +621,225 @@ test('没有 use 与 "use": "both" 的路由结果相同', () => {
         decide(card(changes), config, {}, { claude: first, codex: second }));
     }
   }
+});
+
+const visible = (...slugs) => slugs.map(slug => ({ slug, visibility: 'list' }));
+const listed = [...visible('gpt-6.9-sol', 'gpt-6.10-sol', 'gpt-6-astra', 'gpt-6.3-astra',
+  'gpt-6-luna', 'gpt-9-sol-mini', 'other'), { slug: 'gpt-8-sol', visibility: 'hide' }];
+const auto = { ...config, providers: { ...config.providers, codex: {
+  main: 'latest:sol', top: 'latest:astra', light: 'latest:luna'
+} } };
+const runAuto = (changes = {}, cfg = auto, read = () => listed, levels = { codex: 'green', claude: 'green' }) =>
+  decide(card(changes), cfg, {}, levels, read);
+
+test('latest 按数字逐段比较，排除隐藏项和后缀，每张卡重新解析', () => {
+  assert.equal(runAuto().model, 'gpt-6.10-sol');
+  assert.equal(runAuto({}, auto, () => visible('gpt-6.1-sol', 'gpt-6-sol')).model, 'gpt-6.1-sol');
+  assert.equal(runAuto({}, auto, () => visible('gpt-7-sol', 'gpt-6.3-sol')).model, 'gpt-7-sol');
+  assert.equal(runAuto({}, auto, () => [...listed, ...visible('gpt-6.10.1-sol')]).model, 'gpt-6.10.1-sol');
+  assert.equal(runAuto({}, auto, () => visible('gpt-6-sol', 'gpt-6.0-sol')).model, 'gpt-6-sol');
+  assert.equal(runAuto({ requestedModel: 'latest:sol' }).model, 'gpt-6.10-sol');
+  for (const requestedModel of ['gpt-8-sol', 'gpt-9-sol-mini', 'gpt-6.2-sol', 'other']) {
+    assert.equal(runAuto({ requestedModel }).code, 'MODEL_UNSUPPORTED');
+  }
+});
+
+test('自动主力和轻档保留可见旧版，固定名只接受原值', () => {
+  const read = () => [...listed, ...visible('gpt-5-luna')];
+  for (const requestedModel of ['gpt-6.9-sol', 'gpt-5-luna']) {
+    const result = runAuto({ requestedModel }, auto, read);
+    assert.equal(result.status, 'READY');
+    assert.equal(result.model, requestedModel);
+  }
+  const fixed = clone(auto);
+  fixed.providers.codex.main = 'gpt-6.10-sol';
+  assert.equal(runAuto({ requestedModel: 'gpt-6.9-sol' }, fixed).code, 'MODEL_UNSUPPORTED');
+});
+
+test('自动顶档只接受最新版和系列名，旧版即使有证据也暂停', () => {
+  for (const requestedModel of ['latest:astra', 'gpt-6.3-astra']) {
+    assert.equal(runAuto({ requestedModel }).code, 'TOP_TIER_NOT_JUSTIFIED');
+    assert.equal(runAuto({ ...failure, requestedModel }).model, 'gpt-6.3-astra');
+  }
+  const requestedModel = 'gpt-6-astra';
+  for (const risk of ['low', 'medium', 'high']) {
+    const result = runAuto({ ...failure, risk, requestedModel });
+    assert.equal(result.status, 'HOLD');
+    assert.equal(result.code, 'MODEL_UNSUPPORTED');
+    assert.match(result.reason, /顶档.*最新一代.*gpt-6\.3-astra/);
+    assert.match(result.next, /gpt-6\.3-astra.*latest:astra.*config\.local\.json.*top.*gpt-6-astra/);
+  }
+  const custom = clone(auto);
+  custom.providers.codex.top = 'latest:test';
+  const read = () => visible('gpt-6-test', 'gpt-7-test');
+  assert.match(runAuto({ requestedModel: 'gpt-6-test' }, custom, read).next, /latest:test/);
+  custom.providers.codex.top = requestedModel;
+  assert.equal(runAuto({ ...failure, requestedModel }, custom).model, requestedModel);
+});
+
+test('跳过缺字段的条目，非数组或没有有效条目时报告结构无效', () => {
+  const invalid = [null, { slug: 'gpt-9-sol' }, { visibility: 'list' }];
+  assert.equal(runAuto({}, auto, () => ({ models: [...invalid, ...listed] })).model, 'gpt-6.10-sol');
+  for (const models of [{}, [], invalid]) {
+    const result = runAuto({}, auto, () => ({ models }));
+    assert.equal(result.code, 'MODEL_LIST_UNAVAILABLE');
+    assert.match(result.reason, /结构无效/);
+  }
+  assert.doesNotMatch(runAuto({}, auto, () => [{ slug: 'gpt-8-sol', visibility: 'hide' }]).reason, /结构无效/);
+});
+
+test('列表不可用只挡选中的档位，单家和两家各检查三种风险', () => {
+  for (const read of [() => { throw new Error('missing'); }, () => { throw new SyntaxError('broken'); },
+    () => ({}), () => [null], () => visible('gpt-7-other')]) {
+    for (const risk of ['low', 'medium', 'high']) {
+      for (const use of ['both', 'codex', 'claude']) {
+        const result = runAuto({ risk, manager: undefined }, { ...auto, use, highRiskWorker: 'codex' }, read);
+        if (use === 'claude') {
+          assert.equal(result.status, 'READY');
+          assert.equal(result.provider, 'claude');
+          continue;
+        }
+        const tier = use === 'both' ? 'main' : { low: 'light', medium: 'main', high: 'top' }[risk];
+        assert.equal(result.code, 'MODEL_LIST_UNAVAILABLE');
+        assert.match(result.reason, new RegExp(tier + '.*' + auto.providers.codex[tier]));
+        assert.match(result.next, /codex debug models.*更新 Codex.*确切/);
+      }
+    }
+    assert.equal(runAuto({ risk: 'high' }, auto, read).provider, 'claude');
+    assert.equal(runAuto({}, auto, read, { codex: 'red', claude: 'green' }).provider, 'claude');
+    assert.equal(runAuto({ requestedModel: 'sonnet' }, auto, read).status, 'READY');
+    assert.equal(runAuto({ existingScript: 'x' }, auto, read).provider, 'script');
+  }
+  const missing = () => { throw new Error(); };
+  assert.equal(runAuto({ requestedModel: 'gpt-6-sol' }, auto, missing).code, 'MODEL_LIST_UNAVAILABLE');
+  assert.equal(runAuto({ requestedModel: 'latest:luna' }, auto, () => []).code, 'MODEL_LIST_UNAVAILABLE');
+  assert.equal(runAuto({ requestedModel: 'gpt-6-sol' }, auto, () => []).code, 'MODEL_LIST_UNAVAILABLE');
+});
+
+test('固定名、只启用 Claude、既有脚本都不读列表', () => {
+  let calls = 0;
+  const never = () => { calls++; assert.fail('unexpected read'); };
+  assert.equal(runAuto({}, config, never).model, M.codexMain);
+  assert.equal(runAuto({ existingScript: 'x' }, auto, never).provider, 'script');
+  const claude = { ...auto, use: 'claude' };
+  assert.equal(runAuto({ manager: undefined, requestedModel: 'gpt-6-sol' }, claude, never).code, 'MODEL_UNSUPPORTED');
+  assert.equal(runAuto({ manager: undefined }, claude, never).provider, 'claude');
+  assert.equal(calls, 0);
+});
+
+test('latest 只限 Codex，检查系列语法、原值和解析后重名', () => {
+  for (const name of ['latest:', 'latest:A', 'latest:x-y', 'latest:中文', 'latest:astra', 'gpt-6.10-sol']) {
+    const cfg = clone(auto);
+    cfg.providers.codex.light = name;
+    assert.equal(runAuto({}, cfg).code, 'CONFIG_INVALID', name);
+  }
+  const cfg = clone(auto);
+  cfg.providers.claude.top = 'latest:opus';
+  assert.match(runAuto({}, cfg).reason, /opus/);
+  assert.equal(runAuto({}, cfg).code, 'CONFIG_INVALID');
+});
+
+test('loadConfig 逐档、逐窗口合并，保留 null，默认函数和 CLI 读个人设置', () => {
+  const script = install(config);
+  const dir = path.dirname(path.dirname(script));
+  assert.deepEqual(loadConfig(dir), config);
+  const local = { use: 'codex', start: 'auto', providers: { codex: { main: 'mine' } },
+    thresholds: { yellow: { h5: 64 } }, custom: { item: null } };
+  const file = path.join(dir, 'config.local.json');
+  fs.writeFileSync(file, JSON.stringify(local));
+  const expected = clone(config);
+  Object.assign(expected, { use: 'codex', start: 'auto', custom: local.custom });
+  expected.providers.codex.main = 'mine';
+  expected.thresholds.yellow.h5 = 64;
+  assert.deepEqual(loadConfig(dir), expected);
+  assert.equal(require(script).decide(card({ manager: undefined, risk: 'medium' }), undefined, {}, { codex: 'green' }).model, 'mine');
+  fs.writeFileSync(file, '{"providers":{"codex":{"main":null}}}');
+  assert.equal(loadConfig(dir).providers.codex.main, null);
+  assert.equal(runAuto({}, loadConfig(dir)).code, 'CONFIG_INVALID');
+});
+
+test('CLI --models 输出各档和可见名称，配置错误与列表错误分开', () => {
+  const script = install(auto);
+  const dir = path.dirname(path.dirname(script));
+  const cache = path.join(dir, 'models_cache.json');
+  const local = path.join(dir, 'config.local.json');
+  const run = (...args) => {
+    const child = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, CODEX_HOME: dir } });
+    assert.ifError(child.error);
+    assert.doesNotMatch(child.stdout + child.stderr, /identity|PRIVATE|gpt-8-sol/);
+    return child;
+  };
+  assert.equal(run('--models').status, 2);
+  fs.writeFileSync(cache, JSON.stringify({ identity: 'PRIVATE', models: listed }));
+  const out = run('--models');
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(out.stdout.trim().split('\n').length, 7);
+  assert.match(out.stdout, /claude.main: sonnet → sonnet/);
+  assert.match(out.stdout, /codex.main: latest:sol → gpt-6.10-sol/);
+  assert.match(out.stdout, /Codex 可见模型: .*gpt-9-sol-mini, other/);
+  assert.equal(run('--models', '--json').status, 1);
+  fs.writeFileSync(local, '{"providers":{"codex":{"main":"latest:new"}}}');
+  const partial = run('--models');
+  assert.equal(partial.status, 2);
+  assert.match(partial.stdout, /latest:new → .*没有/);
+  fs.writeFileSync(local, '{"use":"claude"}');
+  const single = run('--models');
+  assert.equal(single.status, 0);
+  assert.doesNotMatch(single.stdout, /codex\./);
+  fs.writeFileSync(local, '{"start":null}');
+  assert.equal(run('--models').status, 2);
+  for (const source of ['{', 'null', '[]']) {
+    fs.writeFileSync(local, source);
+    const result = run('--models');
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /config\.local\.json/);
+  }
+  fs.writeFileSync(local, '{}');
+  fs.writeFileSync(cache, '{"identity":"PRIVATE"');
+  assert.match(run('--models').stdout, /不是有效 JSON/);
+  fs.writeFileSync(path.join(dir, 'config.json'), '[]');
+  assert.equal(run('--models').status, 1);
+});
+
+test('发布配置和个人文件在默认路由、CLI 与列表检查中一致', () => {
+  const script = install({ ...config, providers: { ...config.providers, codex: shipped.providers.codex } });
+  const dir = path.dirname(path.dirname(script));
+  const local = path.join(dir, 'config.local.json');
+  const cache = path.join(dir, 'models_cache.json');
+  const run = () => {
+    const child = spawnSync(process.execPath, [script, path.join(root, 'examples/card.json'), '--codex', 'green', '--json'],
+      { env: { ...process.env, CODEX_HOME: dir }, encoding: 'utf8' });
+    assert.ifError(child.error);
+    assert.doesNotMatch(child.stdout + child.stderr, /PRIVATE|identity/);
+    return child;
+  };
+  const missing = run();
+  assert.equal(missing.status, 2);
+  assert.equal(JSON.parse(missing.stdout).code, 'MODEL_LIST_UNAVAILABLE');
+  fs.writeFileSync(cache, JSON.stringify({ models: listed, identity: 'PRIVATE' }));
+  assert.equal(JSON.parse(run().stdout).model, 'gpt-6.10-sol');
+  fs.writeFileSync(local, '{"providers":{"codex":{"main":"latest:luna","light":"latest:sol"}}}');
+  assert.equal(JSON.parse(run().stdout).model, 'gpt-6-luna');
+  fs.writeFileSync(local, '{');
+  const broken = run();
+  assert.equal(broken.status, 1);
+  assert.match(broken.stderr, /config\.local\.json/);
+});
+
+test('列表缺项时保留其他档位，按次读取且不访问其他字段', () => {
+  const models = visible('gpt-7-sol');
+  const cache = { models, get identity() { assert.fail('identity'); } };
+  let calls = 0;
+  const read = () => { calls++; return cache; };
+  assert.equal(runAuto({}, auto, read).model, 'gpt-7-sol');
+  assert.equal(calls, 1);
+  assert.equal(runAuto({ requestedModel: 'latest:astra' }, auto, read).code, 'MODEL_LIST_UNAVAILABLE');
+  assert.equal(calls, 2);
+  const single = { ...auto, use: 'codex' };
+  for (const risk of ['low', 'high']) {
+    assert.equal(runAuto({ risk, manager: undefined }, single, read).code, 'MODEL_LIST_UNAVAILABLE');
+  }
+  assert.equal(runAuto({ ...failure, manager: 'codex' }, auto, read).code, 'MODEL_LIST_UNAVAILABLE');
+  assert.equal(runAuto({ requestedModel: 'latest:sol' }, auto, () => visible('gpt-6.1-sol')).model, 'gpt-6.1-sol');
+  assert.equal(runAuto({ requestedModel: 'latest:sol' }, auto, () => visible('gpt-6.3-sol')).model, 'gpt-6.3-sol');
 });

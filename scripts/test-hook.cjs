@@ -20,10 +20,14 @@ function makeInstall(use) {
   return dir;
 }
 const installDir = makeInstall('both');
+process.env.CODEX_HOME = installDir;
+const mainModel = 'gpt-6.10-sol';
+fs.writeFileSync(path.join(installDir, 'models_cache.json'), JSON.stringify({
+  models: ['gpt-6.1-sol', mainModel, 'gpt-7-astra', 'gpt-6-luna', 'gpt-7-test'].map(slug => ({ slug, visibility: 'list' }))
+}));
 const S = path.join(installDir, 'scripts');
 const { evaluate, briefProblems, cardProblems, decisionProblems } = require(path.join(S, 'hook.cjs'));
 const { decide } = require(path.join(S, 'route.cjs'));
-const config = JSON.parse(fs.readFileSync(path.join(installDir, 'config.json'), 'utf8'));
 const route = path.join(S, 'route.cjs');
 const fixtureBase = path.join(skill, '.hook-tests');
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -156,17 +160,17 @@ test('正常闭环、子目录识别、worker 写入范围、状态隐私', t =>
   assert.ok(!stateText.includes('session-1'));
   const receipts = files(f.stateDir).map(file => JSON.parse(fs.readFileSync(file, 'utf8'))).filter(value => value.cardHash);
   assert.equal(receipts.length, 1);
-  assert.equal(receipts[0].model, config.providers.codex.main);
+  assert.equal(receipts[0].model, mainModel);
   assert.equal(receipts[0].sessionId, digest('session-1'));
   assert.equal(receipts[0].executionPlan.mode, 'worker');
   assert.ok(files(f.stateDir).every(file => file.endsWith('.json')));
 });
 test('HOLD 清除本轮旧回执，伪造 READY 无效', t => {
   const f = fixture(t); f.ready();
-  const result = f.post('PowerShell', { output: `READY codex ${config.providers.codex.main}` }, { command: f.command('--codex red --claude red') });
+  const result = f.post('PowerShell', { output: `READY codex ${mainModel}` }, { command: f.command('--codex red --claude red') });
   assert.match(result.hookSpecificOutput.additionalContext, /HOLD/);
   denied(f.pre('Agent'));
-  f.post('Bash', { output: `READY codex ${config.providers.codex.main}` }, { command: 'echo READY' });
+  f.post('Bash', { output: `READY codex ${mainModel}` }, { command: 'echo READY' });
   denied(f.pre('Agent'));
   assert.equal(files(f.stateDir).filter(file => JSON.parse(fs.readFileSync(file, 'utf8')).cardHash).length, 0);
 });
@@ -474,6 +478,27 @@ test('12 轮真实 CLI 并发继承与 HOLD 结束后均拒绝，READY 恢复继
   }
 });
 
+test('hook 读取配置时重试 EPERM、EBUSY 和 EACCES', t => {
+  const f = fixture(t); f.prepare();
+  const readFile = fs.readFileSync;
+  const locks = ['EPERM', 'EBUSY', 'EACCES'];
+  fs.readFileSync = (file, ...args) => {
+    if (file === path.join(installDir, 'config.json') && locks.length) {
+      throw Object.assign(new Error('配置锁定'), { code: locks.shift() });
+    }
+    return readFile(file, ...args);
+  };
+  try {
+    f.post('Bash', {}, { command: f.command() });
+    assert.deepEqual(f.pre('Agent'), {});
+    assert.equal(locks.length, 0);
+    locks.push('EPERM', 'EBUSY', 'EACCES');
+    f.prepare();
+    denied(f.pre('Agent'), /--codex green/);
+    assert.equal(locks.length, 0);
+  } finally { fs.readFileSync = readFile; }
+});
+
 test('瞬时文件锁在 rename、状态读取及回执读取时重试，永久锁仍失败', t => {
   const f = fixture(t); f.ready(); f.turn(); f.saveDecision();
   const rename = fs.renameSync, readFile = fs.readFileSync;
@@ -632,3 +657,27 @@ for (const use of ['claude', 'codex']) {
     assert.deepEqual(f.write(file, card()), {});
   });
 }
+
+test('个人设置指定自动系列，命令行与 hook 回执一致，错误配置保留原有处理', t => {
+  const dir = makeInstall('both');
+  const f = fixture(t);
+  f.evaluate = require(path.join(dir, 'scripts', 'hook.cjs')).evaluate;
+  f.route = path.join(dir, 'scripts', 'route.cjs');
+  const local = path.join(dir, 'config.local.json');
+  f.put(local, { use: 'codex', providers: { codex: { light: 'latest:test' } } });
+  f.prepare();
+  const cliResult = spawnSync(process.execPath, [f.route, f.card, '--codex', 'green', '--json'], { encoding: 'utf8' });
+  assert.ifError(cliResult.error);
+  assert.equal(cliResult.status, 0, cliResult.stderr);
+  const result = JSON.parse(cliResult.stdout);
+  assert.equal(result.model, 'gpt-7-test');
+  f.post('Bash', {}, { command: f.command() });
+  const receipt = files(f.stateDir).map(file => JSON.parse(fs.readFileSync(file, 'utf8'))).find(value => value.cardHash);
+  assert.equal(receipt.model, result.model);
+  f.turn();
+  f.put(local, { use: 'claude' });
+  denied(f.pre('Agent'), /--claude green/);
+  f.put(local, '{');
+  denied(f.pre('Agent'), /--codex green/);
+  assert.throws(() => f.post('Bash', {}, { command: f.command() }), /config\.local\.json/);
+});

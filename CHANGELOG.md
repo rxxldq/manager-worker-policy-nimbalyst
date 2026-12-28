@@ -2,6 +2,21 @@
 
 ## 中文
 
+### v1.3.0（2026-12-28）
+
+- 新增：Codex 的 `latest:<系列>` 从 `$CODEX_HOME/models_cache.json`（默认 `~/.codex/models_cache.json`）选择该系列版本号最高的可见模型。
+- 新增：选到自动档位时，列表读不了或找不到该系列就返回 `HOLD MODEL_LIST_UNAVAILABLE`。
+- 新增：运行 `node scripts/route.cjs --models` 查看各档配置、解析结果和本机可见的 Codex 模型。
+- 新增：Git 忽略的 `config.local.json` 覆盖 `config.json` 的默认值。`providers` 按供应商和档位合并，`thresholds` 按组和窗口合并，其他顶层项整体替换。
+- 变更：Codex 主力从 `gpt-6.1-sol` 改为 `latest:sol`。
+- 变更：Codex 顶档从 `gpt-6.3-astra` 改为 `latest:astra`。
+- 变更：Codex 轻档从 `gpt-6-luna` 改为 `latest:luna`。
+- 变更：旧任务卡指定同系列仍可见的旧版主力或轻档时，自动档位按原名派发。
+- 变更：自动顶档只用最新一代。指定旧版返回 `HOLD MODEL_UNSUPPORTED`。要用旧版，在 `config.local.json` 的 `providers.codex.top` 写确切名字。
+- 修复：选择 `use` 后写入 `config.local.json`，避免对默认文件的本地改动导致 `git pull` 拒绝更新。
+- 升级注意：改过 `config.json` 的用户先备份到 skill 目录外，运行 `git restore config.json` 和 `git pull`，再把个人改动从备份抄到 `config.local.json`。
+- 没变：固定模型名、Claude 别名、风险规则、顶档入口和额度阈值沿用原规则。
+
 ### v1.2.0（2026-12-14）
 
 - 新增：`config.json` 的 `use`，可填 `both`、`claude`、`codex`，缺省为 `both`。发布的 `config.json` 不带这一行：没有 `use` 表示还没问过用哪几家，已有（包括 `both`）就不再问。只用一家时，路由只看这一家的额度和模型，另一家的模型名可以不填，`workerPreference` 和 `highRiskWorker` 不再起作用。
@@ -35,6 +50,21 @@
 - 第一个版本：任务卡、派发、复核、需求记录、输入分类、交接、可选 hook。
 
 ## English
+
+### v1.3.0 (2026-12-28)
+
+- Added: Codex `latest:<family>` selects the highest visible version in that family from `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`).
+- Added: An automatic slot returns `HOLD MODEL_LIST_UNAVAILABLE` if the router cannot read the list or find the family.
+- Added: Run `node scripts/route.cjs --models` to see configured slots, resolved names and visible Codex models.
+- Added: Git ignores `config.local.json`. Its values override `config.json` by provider and slot for `providers` and by group and window for `thresholds`. Other top-level keys replace the whole value.
+- Changed: The Codex main default changed from `gpt-6.1-sol` to `latest:sol`.
+- Changed: The Codex top default changed from `gpt-6.3-astra` to `latest:astra`.
+- Changed: The Codex light default changed from `gpt-6-luna` to `latest:luna`.
+- Changed: Automatic main and light slots honor older cards that name a visible older version in the same family.
+- Changed: The automatic top slot uses only the latest version. Older requests return `HOLD MODEL_UNSUPPORTED`. To pin an older version, set `providers.codex.top` in `config.local.json` to its exact name.
+- Fixed: Saving `use` in `config.local.json` prevents local edits to the defaults from blocking `git pull`.
+- Upgrade note: If you edited `config.json`, back it up outside the skill folder. Run `git restore config.json`, then `git pull`. Copy personal settings from the backup into `config.local.json`.
+- Unchanged: Fixed model names, Claude aliases, risk rules, top-tier entry requirements and usage thresholds.
 
 ### v1.2.0 (2026-12-14)
 

@@ -128,13 +128,13 @@ node scripts/setup.cjs <项目目录>
 
 ## 什么时候启用
 
-分工只用在够大的任务上。普通聊天、问答和单步小改不启用，也不问。`config.json` 的 `start` 决定大任务怎么启用：
+分工只用在够大的任务上。普通聊天、问答和单步小改不启用，也不问。先读 `config.local.json` 的 `start`，缺了就读 `config.json`。这个设置决定大任务怎么启用：
 
 - `ask`：默认，没写也按它。遇到够大的任务，问一次“这个任务按分工做，还是我直接做？”，同一段对话只问一次。
 - `auto`：直接按分工做，开头用一句话告诉你，随时可以说“直接做”退出。
 - `manual`：只有你点名才启用，比如说“按分工做”或“当经理来推进”。
 
-改法是编辑 `config.json` 里的 `start` 那一行，例如 `"start": "auto"`。你当次说的话优先于设置：说“按分工做”就启用且不再问，说“直接做”或“这次不用分工”，本段对话就不启用。
+想自动启用，在 skill 根目录的 `config.local.json` 写 `{"start":"auto"}`。文件没有就新建，已有就只改这一项。你当次说的话优先于设置：说“按分工做”就启用且不再问，说“直接做”或“这次不用分工”，本段对话就不启用。
 
 它不会改你的回答风格，也不会覆盖你已有的 CLAUDE.md、AGENTS.md、项目规则和权限。有冲突时按你的。
 
@@ -142,13 +142,13 @@ node scripts/setup.cjs <项目目录>
 
 ## 只用一个也行
 
-两家都用是默认，`config.json` 里没有 `use` 这一行就按两家都用。只用一家时，加一行 `use`（已有就改这一行），别的不用动：
+默认两家都用。只用 Codex 时，把下面的内容写进 `config.local.json`。已有其他设置时只改 `use`。
 
 ```json
-"use": "codex"
+{"use": "codex"}
 ```
 
-`use` 可填 `both`、`claude`、`codex`。没有这一行时，经理会问你用哪几家，再替你写进去；写了就不再问，两家都用也可以写 `"use": "both"`。改成单家后：
+`use` 可填 `both`、`claude`、`codex`。两个文件都没有这一项时，经理会问你用哪几家，再写进 `config.local.json`；写了就不再问，两家都用也可以写 `"use": "both"`。改成单家后：
 
 - 路由只看这一家的额度和模型。另一家的模型名可以不填，`workerPreference` 和 `highRiskWorker` 不再起作用。
 - 你当前会话里的模型当经理，只规划、派发、验收。干活的是同一家的别的模型。
@@ -164,7 +164,7 @@ node scripts/setup.cjs <项目目录>
 | 中风险，以及低风险的规划、复核 | 主力 | `providers.<家>.main` |
 | 高风险 | 顶档，不降档，不需要顶档入口证据 | `providers.<家>.top` |
 
-例一，只用 Codex。把 `use` 改成 `codex`，只需要给 Codex 的额度。下面的输出来自实际运行：
+例一，只用 Codex。把 `use` 改成 `codex`，只需要给 Codex 的额度。下面是 2026-12-28 的实际输出，模型名随本机列表变化。
 
 ```sh
 node scripts/route.cjs examples/nimbalyst/task-card.json --codex green
@@ -184,7 +184,7 @@ node scripts/route.cjs examples/nimbalyst/task-card.json
 HOLD NO_WORKER_AVAILABLE: codex 额度为 unknown，暂停新模型任务。 Next: 请用户查看 codex 额度后加 --codex green|yellow|red，或提供有效 --usage 文件。
 ```
 
-例二，只用 Claude。把 `use` 改成 `claude`，只需要给 Claude 的额度：
+例二，只用 Claude。个人设置写 `{"use":"claude"}`，只需要给 Claude 的额度：
 
 ```sh
 node scripts/route.cjs examples/nimbalyst/task-card.json --claude green
@@ -206,14 +206,14 @@ READY claude haiku | 单家模式（use=claude）：低风险的机械或实施�
 
 规则和字段细节见 [SKILL.md](SKILL.md) 与 [Nimbalyst 约定](references/nimbalyst.md)。
 
-在 skill 根目录试跑路由。下面的输出来自实际运行。它只判断可以派给谁，不会生成示例卡里的文件：
+在 skill 根目录试跑路由。下面是 2026-12-28 用默认配置跑出的实际结果。当天主力是 `gpt-6.2-sol`，顶档是 `gpt-6.3-astra`，轻档是 `gpt-6-luna`。名字随本机列表变化。它只判断可以派给谁，不会生成示例卡里的文件：
 
 ```sh
 node scripts/route.cjs examples/nimbalyst/task-card.json --codex green
 ```
 
 ```text
-READY codex gpt-6.1-sol | 低/中风险使用首选主力。
+READY codex gpt-6.2-sol | 低/中风险使用首选主力。
 ```
 
 自己的任务按 [任务卡说明](references/task-card.md) 填写。
@@ -229,53 +229,27 @@ Codex 派发保留 `--sandbox workspace-write`，只读审查用 `--sandbox read
 
 ## 换新模型
 
-1. 运行 `codex debug models`，看本机 Codex 支持哪些模型。输出是 JSON，`slug` 就是模型名；在 codex-cli 0.177.4 上核对过。列表里没有所需模型，就先更新 Codex。Claude 一侧用 `sonnet`、`opus` 这类别名时，会跟随宿主指向的版本，一般不用改。
-2. 打开 skill 目录里的 `config.json`，改对应的名字。每个位置只填一个名字，没有备用列表。
+默认按系列自动选本机列表里版本号最高的可见模型。Codex 更新本机列表后，下次路由就会用新版本，同一任务中途不换。通常什么都不用改。在 skill 根目录查看各档会用什么，以及列表里还有哪些模型：
 
-   | 配置项 | 档位 |
-   |---|---|
-   | `providers.claude.main` | 主力 |
-   | `providers.claude.top` | 顶档 |
-   | `providers.claude.light` | 轻档，可省略 |
-   | `providers.codex.main` | 主力 |
-   | `providers.codex.top` | 顶档 |
-   | `providers.codex.light` | 轻档，可省略 |
+```sh
+node scripts/route.cjs --models
+```
 
-   只改 `providers` 段里的名字，文件其余内容保留。
+要固定 Codex 主力，在 `config.local.json` 里写确切名字：
 
-   例如，把 Codex 顶档从 `gpt-6-astra` 换成 `gpt-6.3-astra`，修改后的 providers 段如下：
+```json
+{"providers": {"codex": {"main": "gpt-6.1-sol"}}}
+```
 
-   ```json
-   {
-     "providers": {
-       "claude": { "main": "sonnet", "top": "opus", "light": "haiku" },
-       "codex": { "main": "gpt-6.1-sol", "top": "gpt-6.3-astra", "light": "gpt-6-luna" }
-     }
-   }
-   ```
+删掉这一项就恢复默认。出现全新系列时，把 `latest:` 后面改成新系列名，只用小写字母和数字。默认主力、顶档、轻档分别是 `latest:sol`、`latest:astra`、`latest:luna`。每个位置只填一个名字，没有备用列表。启用的名字不能含空白，解析前后都不能重复。
 
-3. 跑测试：`node --test scripts/test-route.cjs`。
-4. 核对实际选中的模型：`node scripts/route.cjs examples/card.json --codex green`。这条示例卡走 Codex 主力；顶档要用满足顶档入口的卡才会选到。
-5. 换回旧模型：把名字改回去，再跑一次测试。
-
-- 所有名字不能重复（填了的 `light` 也算），不能有空格。
-- 旧任务卡里 `requestedModel` 写的是被换掉的名字时，会返回 `HOLD MODEL_UNSUPPORTED`。把卡里的名字一起改掉。
-- 经理用哪个模型，在 Claude Code 或 Codex 里自己选，不归 `config.json` 管。换顶档时不用跟着换。
-
-这个脚本不调用模型，测试通过不代表你的账号能用这个模型。
+任务卡的 `requestedModel` 可填配置原值或解析出的名字。自动主力和轻档按原名派发同系列仍可见的旧版。自动顶档只用最新一代。指定旧版会返回 `HOLD MODEL_UNSUPPORTED`。要用旧版，在 `config.local.json` 的 `providers.codex.top` 写确切名字。Claude 用 `sonnet`、`opus` 等别名跟随宿主。经理模型在宿主里单独选。
 
 ### 从旧版升级
 
-用 git 安装的，在 skill 目录按下面的步骤操作：
+用 git 安装且改过 `config.json` 的，先把它备份到 skill 目录外，再运行 `git restore config.json`。运行 `git pull` 后，对照备份，把个人改动写进同目录的 `config.local.json`。以后升级直接拉取即可。想自动选最新，就别抄回旧的 Codex 名字。
 
-1. 改过 `config.json` 的，先把它复制到 skill 目录外备份，再运行 `git checkout -- config.json` 还原。没改过的跳过这步。
-2. 运行 `git pull`。
-3. 对照备份，把自己的改动重新填进新的 `config.json`。
-4. 跑 `node --test scripts/test-route.cjs`。
-
-用 zip 安装的，先备份 `config.json`，下载最新 release 覆盖，再照第 3、4 步做。
-
-升级到 v1.2.0 不用改 `config.json`：旧配置没有 `use` 和 `light` 也能用，行为和 v1.1.0 一样。想只用一家，见 [只用一个也行](#只用一个也行)。
+用 zip 安装的，先备份旧设置，覆盖时保留 `config.local.json`。旧的个人改动也写进这个文件。升级后运行 `node scripts/route.cjs --models` 查看结果。
 
 ## 灵感来源
 
@@ -297,18 +271,28 @@ pstack 的 [/correct](https://github.com/cursor/plugins/blob/main/pstack/skills/
 - hook 只检查事件里的结构和绑定，不能当作系统隔离或不可篡改的保证。Codex 没有同等拦截。
 - 脚本只检查任务卡结构、入口字段和额度档位。它不理解任务内容，拦不住手工绕过。风险、能力、证据和待审文件的哈希仍由经理核实。
 - 额度要自己提供，脚本不会自动更新。
-- 脚本不读账户凭据，不联网，顶档模型用过几次要自己记。授权由用户和宿主控制。
+- 路由脚本不联网，不启动 Codex。查模型时只取本机 `$CODEX_HOME/models_cache.json`（默认 `~/.codex/models_cache.json`）中 `models[]` 的 `slug` 和 `visibility`，不使用凭据或 `identity`，顶档模型用过几次要自己记。授权由用户和宿主控制。
 - hook 的状态默认存在用户主目录下的 `.manager-worker-policy/state`。里面有哈希、标识、时间、任务卡路径和派发结果，没有提问和答案原文。
 - 信息不足或所选供应商额度未知时，脚本给出 HOLD 和下一步，不猜。
 - 路由脚本只覆盖 Claude 和 Codex。
-- 模型名会过时。默认名称来自作者 2026 年 12 月的设置，不代表你的宿主支持，派发前要核对。
+- 自动选择依赖 Codex 的本机列表，文件格式没有公开承诺。格式变化时，依赖这一档的任务会返回 `HOLD MODEL_LIST_UNAVAILABLE`。运行一次 `codex debug models` 让 Codex 更新列表后重跑，仍缺就更新 Codex 或固定名字。
+- 列表里有模型，账号也可能无权调用。新版的价格和额度消耗可能不同。自动选择只比较版本号，不评估质量。
 - 没做过对照实验，不声称能省多少 token 或提升多少质量。
 - `nimbalyst-local/` 是本 skill 自己约定的目录名。
 - READY 只表示可派发。模型调用、文件修改、发布由宿主执行。本 skill 不增加推送、发布、花钱或删除的权限。
 
 ## 自定义与测试
 
-修改 [config.json](config.json) 里的 `use`、模型名（含可选的 `light`）、workerPreference、highRiskWorker 和 thresholds。模型与推理强度分开选择，细节见 [模型说明](references/models.md)。换模型的步骤见 [换新模型](#换新模型)。
+在 `config.local.json` 里只写想改的项。默认值见 [config.json](config.json)。`providers` 按家和档位合并，`thresholds` 按组和窗口合并，其他顶层设置整项覆盖。`null` 会参与校验。Git 忽略个人文件。例如，低/中风险优先用 Claude，把 5 小时窗口的 yellow 阈值改为 65%：
+
+```json
+{
+  "workerPreference": "claude",
+  "thresholds": {"yellow": {"h5": 65}}
+}
+```
+
+模型与推理强度分开选择，细节见 [模型说明](references/models.md)。换模型的步骤见 [换新模型](#换新模型)。
 
 ```sh
 node --test scripts/test-hook.cjs

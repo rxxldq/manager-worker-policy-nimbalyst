@@ -2,7 +2,7 @@
   "start": "ask",
   "providers": {
     "claude": { "main": "sonnet", "top": "opus", "light": "haiku" },
-    "codex": { "main": "gpt-6.1-sol", "top": "gpt-6.3-astra", "light": "gpt-6-luna" }
+    "codex": { "main": "latest:sol", "top": "latest:astra", "light": "latest:luna" }
   },
   "workerPreference": "codex",
   "highRiskWorker": "claude",

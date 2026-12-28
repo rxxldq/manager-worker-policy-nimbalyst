@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { decide, loadConfig } = require('./route.cjs');
+const { decide, loadConfig, forecastInput } = require('./route.cjs');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = value => typeof value === 'string' && value.trim().length > 0;
@@ -282,7 +282,9 @@ function evaluate(input, options = {}) {
       throw error;
     }
     if (!answered || !briefValid || cardProblems(card).length || (card.status !== undefined && card.status !== 'active')) return context(event, '未记录 READY；先修好需求记录和活动任务卡，再重新路由。');
-    const result = decide(card, retry(() => loadConfig()), route.usage ? read(route.usage) : {}, route.overrides);
+    const usage = route.usage ? read(route.usage) : {};
+    // Same history and reading time as the command just used; the hook never writes history.
+    const result = decide(card, retry(() => loadConfig()), usage, route.overrides, undefined, forecastInput(route.usage));
     if (result.status !== 'READY') return context(event, `HOLD，当前轮回执已失效。${result.reason} ${result.next}`);
     atomic(file, { sessionId, turnId: state.turnId, cardPath: route.cardPath, cardHash: hash(bytes), briefHash, taskId: card.id, phaseId: card.phaseId, executionPlan: { mode: card.executionPlan.mode }, provider: result.provider, model: result.model, time: Date.now() });
     state.activeTurnId = state.turnId;

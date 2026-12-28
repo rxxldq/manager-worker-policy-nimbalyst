@@ -207,7 +207,7 @@ setup 不写任何文件，不更改全局配置。用户确认宿主支持此�
 - 项目路径与 skill 安装路径均按上述规则解析。路径含 $ 或反引号时，提示命令用单引号；同时含单引号时提示换路径。路径含弯引号时提示换路径。
 - 拒绝重复选项。形似路由的其他命令按普通命令处理，不生成回执。
 - hook 与命令行都通过 `loadConfig()` 读取 `config.json` 和可选的 `config.local.json`。个人设置优先，拒绝提示也按合并后的 `use` 生成。
-- hook 按同样参数重新调用 decide，不相信命令输出。每次路由尝试先原子写本轮 revoked 标记，再删除当前和活动回执，清除 activeTurnId。HOLD 或 brief、卡无效时保持撤销。READY 写新回执并设为活动轮次。自动档位按复算时的本机列表选择，回执记录确切名字。用 `node scripts/route.cjs --models` 查看当前列表。
+- hook 按同样参数重新调用 decide，不相信命令输出。重算时也读 `usage-history.jsonl`，按 usage 文件的修改时间判断，只读不写。每次路由尝试先原子写本轮 revoked 标记，再删除当前和活动回执，清除 activeTurnId。HOLD 或 brief、卡无效时保持撤销。READY 写新回执并设为活动轮次。自动档位按复算时的本机列表选择，回执记录确切名字。用 `node scripts/route.cjs --models` 查看当前列表。
 - 继承回执带 inherited:true。本轮存在 revoked 标记时禁止继承，该轮已有的继承回执也失效，下一轮无法沿用。同轮重新路由 READY 写非继承回执，保留标记也可使用。之后再 HOLD 会删除回执。
 
 回执字段为 sessionId（会话哈希）、turnId、cardPath（真实绝对路径）、cardHash、briefHash、taskId、phaseId、executionPlan.mode、provider、model、time（毫秒时间）。脚本执行的 model 为 null。

@@ -194,6 +194,39 @@ node scripts/route.cjs examples/nimbalyst/task-card.json --claude green
 READY claude haiku | 单家模式（use=claude）：低风险的机械或实施任务使用轻档。
 ```
 
+## 按用量选主力
+
+两家都用时，低、中风险任务派给哪一家由偏好决定，默认 `auto`。直接对 AI 说下面的话就行，经理会写进 `config.local.json`。
+
+| 说法 | 设置值 | 怎么选 |
+|---|---|---|
+| 尽量多用 Codex | `codex` | Codex 为 green 或 yellow 就用它，red 或 unknown 时用另一家 |
+| 尽量多用 Claude | `claude` | Claude 为 green 或 yellow 就用它，red 或 unknown 时用另一家 |
+| 根据用量调整 | `auto` | 先选 green，再选 yellow。两家同档时，取预计到 7 天窗口重置时用到较少的一家。相差不到 10 点或数据不足用 Codex |
+
+也可以自己在 `config.local.json` 里写：
+
+```json
+{"workerPreference": "claude"}
+```
+
+只管一个任务时，说“这个任务用 Claude”，经理在任务卡里写 `"providerPreference": "claude"`，它盖过全局设置。高风险任务、指定模型、顶档、既有脚本和只用一家时，偏好不起作用。启用 hook 后，经理写 `config.local.json` 可能被拦。你可以自己改这个文件，或用 `providerPreference` 指定单个任务的偏好。本轮拿到 READY 前，经理也写不了 `usage.json`。请自己更新这个文件，或只用 `--claude` / `--codex` 指定档位。这样没有预测数据。两家同档时，`auto` 用 Codex。
+
+两边订阅大小可以不同。预计值等于已用百分比加上每天消耗的百分点乘剩余天数，每一家只按自己的百分比和速度算。脚本不比较绝对用量，也没有订阅倍数表。近 7 天的记录跨度满 2 天时按记录算速度（重置时间相差超过 1 天才算换了窗口；同一窗口内只累计超过已见最高值的部分）；否则本周窗口已过 1 天时，用已用百分比除以已过天数；再不够就是数据不足。换订阅后 `plan` 跟着改，之前的记录不再用来算速度。新记录满 2 天前，仍按本周已用百分比除以已过天数估算，其中包含换订阅前的用量。
+
+预测要在 `--usage` 文件里多填两个可选字段：
+
+```json
+{
+  "claude": {"h5": 35, "d7": 40, "d7ResetsAt": "2026-12-31T08:00:00+08:00", "plan": "max-20x"},
+  "codex": {"h5": 20, "d7": 30, "d7ResetsAt": 1798704000, "plan": "plus"}
+}
+```
+
+`d7ResetsAt` 是 7 天窗口的重置时间，写带时区的 ISO 字符串或 epoch 秒。`plan` 是订阅等级短文字，限 1 到 40 个字母、数字、`_`、`.`、`-`。不填或写得不合规时只是没有预测数据，档位照常判断。按当前时间 `d7ResetsAt` 已过去超过 5 分钟时，这一家也没有预测数据。
+
+每次把刚查到的数写进 usage 文件，两家一起更新。脚本把文件修改时间当作读数时间，同一份文件反复用不会重复记录。带 `--usage` 运行时，脚本在 skill 根目录的 `usage-history.jsonl` 追加一条，只含读数时间和每家的 `d7`、`d7ResetsAt`、`plan`，不含任务内容、路径或账号。保留 14 天，最多 2000 行，Git 忽略它。删掉这个文件就清空历史。用 `--claude` / `--codex` 手动指定档位的那一家不记录，也没有预测数据。
+
 ## 怎么用
 
 可以直接对 AI 说：
@@ -213,7 +246,7 @@ node scripts/route.cjs examples/nimbalyst/task-card.json --codex green
 ```
 
 ```text
-READY codex gpt-6.2-sol | 低/中风险使用首选主力。
+READY codex gpt-6.2-sol | 低/中风险使用主力。用量偏好 auto：Codex 为 green，Claude 为 unknown，用 Codex。
 ```
 
 自己的任务按 [任务卡说明](references/task-card.md) 填写。
@@ -270,8 +303,9 @@ pstack 的 [/correct](https://github.com/cursor/plugins/blob/main/pstack/skills/
 - 还没有在 Nimbalyst 界面里实测。skill 加载、提问框和整套流程请先在小项目里试。
 - hook 只检查事件里的结构和绑定，不能当作系统隔离或不可篡改的保证。Codex 没有同等拦截。
 - 脚本只检查任务卡结构、入口字段和额度档位。它不理解任务内容，拦不住手工绕过。风险、能力、证据和待审文件的哈希仍由经理核实。
-- 额度要自己提供，脚本不会自动更新。
-- 路由脚本不联网，不启动 Codex。查模型时只取本机 `$CODEX_HOME/models_cache.json`（默认 `~/.codex/models_cache.json`）中 `models[]` 的 `slug` 和 `visibility`，不使用凭据或 `identity`，顶档模型用过几次要自己记。授权由用户和宿主控制。
+- 额度仍要你或 AI 提供，脚本不会自己读取账号额度。
+- `auto` 的预测按最近的消耗速度估算，用法突变时会不准。
+- 路由脚本不联网，不启动 Codex。查模型时只取本机 `$CODEX_HOME/models_cache.json`（默认 `~/.codex/models_cache.json`）中 `models[]` 的 `slug` 和 `visibility`，不使用凭据或 `identity`，只保存上面说的额度历史，顶档模型用过几次要自己记。授权由用户和宿主控制。
 - hook 的状态默认存在用户主目录下的 `.manager-worker-policy/state`。里面有哈希、标识、时间、任务卡路径和派发结果，没有提问和答案原文。
 - 信息不足或所选供应商额度未知时，脚本给出 HOLD 和下一步，不猜。
 - 路由脚本只覆盖 Claude 和 Codex。

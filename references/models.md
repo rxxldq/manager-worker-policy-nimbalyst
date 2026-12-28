@@ -8,7 +8,7 @@
 | 轻档，可选 | `providers.claude.light` | `providers.codex.light` | 低风险的机械和实施任务；两家都用时只在 `requestedModel` 指定时使用，只用一家时自动选用，没填就用主力 |
 | 顶档，默认关闭 | `providers.claude.top` | `providers.codex.top` | 下面两个入口；只用一家时高风险直接用 |
 
-两家都用时，低/中风险首选 Codex 主力，高风险固定 Claude 主力。可在配置改供应商偏好；风险和能力仍须经理判断。用户明确指定模型优先，不自动替换。经理角色的模型由用户或宿主选择，脚本不会更改当前会话。
+两家都用时，低/中风险的主力按 `workerPreference` 选，默认 `auto`；高风险固定 Claude 主力。两项都可在配置里改；风险和能力仍须经理判断。用户明确指定模型优先，不自动替换。经理角色的模型由用户或宿主选择，脚本不会更改当前会话。
 
 ## 顶档只有两个入口
 
@@ -19,7 +19,7 @@
 
 `tier=top` 默认用 `manager` 所在供应商的顶档，未填 manager 时两家都用为 Claude，只用一家为这一家；明确 requestedModel 时用该名称所属供应商。顶档入口成立后，供应商 green 可放行；yellow 仅 risk=high 放行，low/medium 返回 HOLD TOP_TIER_UNAVAILABLE，等待额度回到 green 后在任务边界重跑，或改用主力。red 或 unknown 就 HOLD，不跨供应商替代；requestedModel 指定顶档时同样适用。
 
-一次整体交付候选默认最多一次顶档最后检查，只选一位 reviewer。只传必要源材料、约束、候选与哈希、已验项目和未决问题，不让顶档做机械修复或复述日志。经理负责跟踪使用次数；脚本不写文件，不会记忆上次 READY。新缺陷证明仍需顶档时，经理记录具体原因后安排。
+一次整体交付候选默认最多一次顶档最后检查，只选一位 reviewer。只传必要源材料、约束、候选与哈希、已验项目和未决问题，不让顶档做机械修复或复述日志。经理负责跟踪使用次数；脚本只写额度历史，不会记忆上次 READY。新缺陷证明仍需顶档时，经理记录具体原因后安排。
 
 ## 只用一家
 
@@ -65,7 +65,7 @@ Codex 默认主力、顶档、轻档分别用 `latest:sol`、`latest:astra`、`l
 | 档位 | 进入条件 | 新任务安排 |
 |---|---|---|
 | green | 5h < 60% 且 7d < 70% | 正常分工 |
-| yellow | 5h ≥ 60% 或 7d ≥ 70%，且未达 red | 低/中风险主力优先另一家 green；否则仍用首选。顶档须满足入口且仅高风险放行；低/中风险 HOLD |
+| yellow | 5h ≥ 60% 或 7d ≥ 70%，且未达 red | 低/中风险按偏好选主力，见下文。顶档须满足入口且仅高风险放行；低/中风险 HOLD |
 | red | 5h ≥ 85% 或 7d ≥ 90% | 不接新模型任务，保留在手任务；高风险或指定模型等待 |
 | unknown | 无有效数据 | 不猜 green；可用另一家已知主力时按规则安排，否则 HOLD |
 
@@ -74,7 +74,7 @@ Codex 默认主力、顶档、轻档分别用 `latest:sol`、`latest:astra`、`l
 | yellow 回 green | 5h < 50% 且 7d < 60% |
 | red 回 yellow | 5h < 75% 且 7d < 80% |
 
-有 previous 时使用滞回；恰好等于回落阈值不回落。red 先回 yellow；下次由调用者携带该结果，再判断是否回 green。脚本不保存状态。
+有 previous 时使用滞回；恰好等于回落阈值不回落。red 先回 yellow；下次由调用者携带该结果，再判断是否回 green。脚本不记上次档位。
 
 只在任务边界查看额度。一个任务从开始到验收用同一执行者；高风险不因额度降档、不跨供应商。低/中风险改派也须有明确验收、可验证且能力匹配，简短交接目标、已完成、剩余工作和验收，不交整段历史。确实遇到额度耗尽时停下处理，不能趁机静默改派。
 
@@ -89,7 +89,7 @@ Codex 默认主力、顶档、轻档分别用 `latest:sol`、`latest:astra`、`l
 }
 ```
 
-previous 可省略；合法值 green、yellow、red。命令行 `--claude` / `--codex` 优先于文件，直接指定最终档位。
+previous 可省略；合法值 green、yellow、red。每家还可写两个预测字段：`d7ResetsAt`（7 天窗口重置时间，带时区的 ISO 字符串或 epoch 秒）和 `plan`（订阅等级，1–40 个 `A-Za-z0-9_.-`）。不合规只当没有预测数据，不影响档位。命令行 `--claude` / `--codex` 优先于文件，直接指定最终档位。
 
 ```sh
 node scripts/route.cjs examples/card.json --usage usage.json --claude green --json
@@ -97,10 +97,20 @@ node scripts/route.cjs examples/card.json --usage usage.json --claude green --js
 
 顺序是：卡结构 → 配置 → 只用一家时检查 manager → 既有脚本 → 指定模型 → 顶档入口与额度限制（green 放行；yellow 仅高风险放行，低/中风险 HOLD TOP_TIER_UNAVAILABLE；red/unknown HOLD）→ 高风险主力 → 低/中风险主力额度选择。指定顶档也须通过顶档限制；配置缺字段或非法为 HOLD CONFIG_INVALID。
 
-低/中风险主力先看 workerPreference：green 用首选；yellow 且另一家 green 时改派，否则仍用首选；red/unknown 且另一家 green/yellow 时改派；两家均 red/unknown 就 HOLD。高风险仅用 highRiskWorker 主力，red/unknown 就 HOLD。
+低/中风险主力看任务卡的 `providerPreference`，没写就看 `workerPreference`：
+
+- `codex` / `claude`：这一家 green 或 yellow 就用它，red 或 unknown 时用可用的另一家。
+- `auto`：先选 green，再选 yellow。两家同档时比较预计到 7 天窗口重置时用到多少（已用 + 每天消耗 × 剩余天数），取较低的一家；相差不到 10 点或任一家数据不足用 Codex。
+- 两家均 red/unknown 就 HOLD。
+
+消耗速度：近 7 天记录跨度满 2 天时按记录算。相邻记录的重置时间相差超过 1 天才算换了窗口，加上新值；同一窗口内只累计超过已见最高值的部分。任一条缺重置时间时，下降超过 1 点视为重置，只计重置后的用量，不超过 1 点当抖动。记录不足时，窗口已过 1 天时用已用 ÷ 已过天数；再不够算数据不足。`plan` 变化后只用变化之后的记录；这些记录跨度不足 2 天时仍按本周已用 ÷ 已过天数估算。
+
+usage 文件的修改时间就是读数时间（晚于现在按现在），速度跨度和剩余天数都按它算；每次把刚查到的数写进文件，两家一起更新。按当前时间重置时间已过去超过 5 分钟的一家没有预测数据。命令行带 `--usage` 时向 skill 根目录的 `usage-history.jsonl` 追加读数时间（已有同一时间就不追加）和每家的 `d7`、`d7ResetsAt`、`plan`，保留 14 天、最多 2000 行。手动指定档位的一家不记录，也没有预测数据。读写失败不影响路由。
+
+高风险仅用 highRiskWorker 主力，red/unknown 就 HOLD；卡上的 `providerPreference` 忽略并在 reason 里说明。
 
 卡结构错返回 CARD_INVALID，未知模型返回 MODEL_UNSUPPORTED，指定模型不可用返回 REQUESTED_MODEL_UNAVAILABLE，顶档缺证据返回 TOP_TIER_NOT_JUSTIFIED，顶档不可用返回 TOP_TIER_UNAVAILABLE，高风险等待返回 HIGH_RISK_WAIT，其余不可用返回 NO_WORKER_AVAILABLE。requestedModel 为主力却同时 tier=top 也是卡冲突。既有脚本优先于模型要求和额度，但仍须合法任务卡与配置。
 
-READY 退出码 0，HOLD 退出码 2，用法错误、文件无法读取或 JSON 语法错误退出码 1。`--json` 的决策结果含 status、code、provider、model、reason、next、usage；脚本路径还含 executor=script，provider=script、model=null。脚本不验证 existingScript 是否存在或安全，经理须核对后执行。
+READY 退出码 0，HOLD 退出码 2，用法错误、文件无法读取或 JSON 语法错误退出码 1。`--json` 的决策结果含 status、code、provider、model、reason、next、usage，按偏好选主力时另有 usagePreference（mode、source、basis）；脚本路径还含 executor=script，provider=script、model=null。脚本不验证 existingScript 是否存在或安全，经理须核对后执行。
 
-config 的 `use` 可选 both / claude / codex，缺省为 both。两个文件都没有 `use` 表示还没问过用哪几家，写了（包括 both）就不再问；`start` 可选 ask / auto / manual，缺省为 ask，只决定何时启用，不影响路由，其他值 HOLD CONFIG_INVALID；`light` 可选，没填视为没有轻档。thresholds 含 yellow、red、yellowRecovery、redRecovery，每项含 h5/d7。各窗口须满足 yellowRecovery < yellow ≤ redRecovery < red，数值限 0–100；启用的模型名（含填了的 `light`）须非空、无空白且互不重复，只用一家时只检查这一家。workerPreference 和 highRiskWorker 仅 claude/codex，只用一家时忽略。修改配置后运行 `node --test scripts/test-route.cjs`。
+config 的 `use` 可选 both / claude / codex，缺省为 both。两个文件都没有 `use` 表示还没问过用哪几家，写了（包括 both）就不再问；`start` 可选 ask / auto / manual，缺省为 ask，只决定何时启用，不影响路由，其他值 HOLD CONFIG_INVALID；`light` 可选，没填视为没有轻档。thresholds 含 yellow、red、yellowRecovery、redRecovery，每项含 h5/d7。各窗口须满足 yellowRecovery < yellow ≤ redRecovery < red，数值限 0–100；启用的模型名（含填了的 `light`）须非空、无空白且互不重复，只用一家时只检查这一家。workerPreference 可选 auto/codex/claude，highRiskWorker 仅 claude/codex，只用一家时都忽略。修改配置后运行 `node --test scripts/test-route.cjs`。

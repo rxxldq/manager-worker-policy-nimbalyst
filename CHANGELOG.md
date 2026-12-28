@@ -2,6 +2,19 @@
 
 ## 中文
 
+### v1.4.0（2026-12-28）
+
+- 新增：`workerPreference` 可填 `auto`。两家同档时按“预计到 7 天窗口重置时用到多少”选较低的一家，相差不到 10 点或数据不足用 Codex。
+- 新增：任务卡可选字段 `providerPreference`，只管这一个任务，盖过 `workerPreference`。
+- 新增：`--usage` 文件可选字段 `d7ResetsAt` 和 `plan`。旧格式照常能用。
+- 新增：带 `--usage` 运行时记录额度历史 `usage-history.jsonl`，只含时间、`d7`、`d7ResetsAt`、`plan`，保留 14 天、最多 2000 行。读数时间取 usage 文件的修改时间，同一份文件反复用不重复记录。
+- 新增：READY 的 reason 写明选择依据，`--json` 增加 `usagePreference`。
+- 新增：hook 重算时使用同一份历史和读数时间，不写历史。
+- 变更：发布的 `config.json` 默认从 `codex` 改为 `auto`。
+- 变更：`codex` / `claude` 现在表示尽量多用这一家。首选为 yellow、另一家为 green 时不再改派。
+- 升级注意：没改过 `config.json` 的直接 `git pull`。自己写过 `workerPreference` 的保持原设置，yellow 时不再自动改派；想要改派就用 `auto`。改过 `config.json` 的，按 README“从旧版升级”操作，把 `workerPreference` 一起搬到 `config.local.json`。
+- 没变：高风险规则、顶档入口、指定模型、只用一家和额度阈值沿用原规则。没有预测数据时，`auto` 的选择和旧版默认的 `codex` 相同。
+
 ### v1.3.0（2026-12-28）
 
 - 新增：Codex 的 `latest:<系列>` 从 `$CODEX_HOME/models_cache.json`（默认 `~/.codex/models_cache.json`）选择该系列版本号最高的可见模型。
@@ -50,6 +63,19 @@
 - 第一个版本：任务卡、派发、复核、需求记录、输入分类、交接、可选 hook。
 
 ## English
+
+### v1.4.0 (2026-12-28)
+
+- Added: `workerPreference` accepts `auto`. When both sides share a level, it picks the one expected to have used less when its 7-day window resets. Codex wins within 10 points or with missing data.
+- Added: An optional task card field, `providerPreference`, which applies to that task only and overrides `workerPreference`.
+- Added: Optional `d7ResetsAt` and `plan` fields in the `--usage` file. The old format still works.
+- Added: A run with `--usage` records `usage-history.jsonl` with the time, `d7`, `d7ResetsAt` and `plan`, kept for 14 days, up to 2000 lines. The reading time is the usage file's modification time, so reusing one file records nothing twice.
+- Added: The READY reason states why the side was picked, and `--json` adds `usagePreference`.
+- Added: The hook repeats the decision with the same history and reading time, and writes no history.
+- Changed: The shipped `config.json` default went from `codex` to `auto`.
+- Changed: `codex` and `claude` now mean "use this side as much as possible". A yellow preferred side no longer hands the task to a green one.
+- Upgrade note: If you never edited `config.json`, just run `git pull`. A `workerPreference` you set yourself is kept, but yellow no longer moves the task. Use `auto` if you want that. If you edited `config.json`, follow "Upgrade from an older version" in the README and move `workerPreference` to `config.local.json` with your other changes.
+- Unchanged: High-risk rules, top-tier entry, requested models, one-provider mode and usage thresholds. Without projection data, `auto` picks the same side as the old `codex` default.
 
 ### v1.3.0 (2026-12-28)
 

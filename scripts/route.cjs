@@ -13,6 +13,12 @@ const providers = ['claude', 'codex'];
 const uses = ['both', ...providers];
 const tiers = ['main', 'top', 'light'];
 const levels = ['green', 'yellow', 'red'];
+const preferences = ['auto', 'codex', 'claude'];
+const labels = { claude: 'Claude', codex: 'Codex' };
+const day = 86400000;
+const historyName = 'usage-history.jsonl';
+const historyLimit = 2000;
+const skillRoot = path.join(__dirname, '..');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 const percentage = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100;
@@ -21,7 +27,7 @@ const percentage = value => typeof value === 'number' && Number.isFinite(value) 
 const useOf = config => (config?.use === undefined ? 'both' : config.use);
 const activeOf = config => (useOf(config) === 'both' || !uses.includes(useOf(config)) ? providers : [useOf(config)]);
 
-function loadConfig(dir = path.join(__dirname, '..')) {
+function loadConfig(dir = skillRoot) {
   const base = readJson(path.join(dir, 'config.json'), 'config.json');
   if (!object(base)) throw new Error('config.json 必须是 JSON 对象。');
   const local = readJson(path.join(dir, 'config.local.json'), 'config.local.json', true);
@@ -145,9 +151,8 @@ function configProblems(config) {
   }
   if (new Set(names).size !== names.length) errors.push('模型名称必须互不重复，以便确定供应商和档位。');
   if (useOf(config) === 'both') {
-    for (const field of ['workerPreference', 'highRiskWorker']) {
-      if (!providers.includes(config[field])) errors.push(`${field} 请填 claude 或 codex。`);
-    }
+    if (!preferences.includes(config.workerPreference)) errors.push('workerPreference 请填 auto、codex 或 claude。');
+    if (!providers.includes(config.highRiskWorker)) errors.push('highRiskWorker 请填 claude 或 codex。');
   }
   for (const group of ['yellow', 'red', 'yellowRecovery', 'redRecovery']) {
     for (const window of ['h5', 'd7']) {
@@ -189,6 +194,9 @@ function cardProblems(card) {
     }
   }
   if (card.manager !== undefined && !providers.includes(card.manager)) errors.push('manager 请填 claude 或 codex，或省略。');
+  if (card.providerPreference !== undefined && !preferences.includes(card.providerPreference)) {
+    errors.push('providerPreference 请填 auto、codex 或 claude，或省略。');
+  }
   for (const field of ['existingScript', 'requestedModel', 'failureEvidence', 'candidateSha256']) {
     if (card[field] !== undefined && typeof card[field] !== 'string') errors.push(`${field} 请填字符串，或省略。`);
   }
@@ -217,10 +225,93 @@ function levelFor(sample, thresholds = defaultConfig()?.thresholds) {
   return 'green';
 }
 
-function decide(card, config = defaultConfig(), usage = {}, overrides = {}, readModels = readModelList) {
+// One provider's forecast input: weekly percentage, plus reset time and plan when they are well formed.
+function sampleOf(raw) {
+  if (!object(raw) || !percentage(raw.d7)) return null;
+  const sample = { d7: raw.d7 };
+  const at = raw.d7ResetsAt;
+  const time = typeof at === 'number' ? at * 1000
+    : typeof at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$/.test(at) ? Date.parse(at) : NaN;
+  if (Number.isFinite(new Date(time).getTime())) sample.d7ResetsAt = new Date(time).toISOString();
+  if (typeof raw.plan === 'string' && /^[A-Za-z0-9_.-]{1,40}$/.test(raw.plan)) sample.plan = raw.plan;
+  return sample;
+}
+
+// A tier given by hand has no forecast data.
+function snapshotOf(usage, overrides) {
+  const snapshot = {};
+  for (const provider of providers) {
+    const sample = overrides[provider] === undefined && sampleOf(usage?.[provider]);
+    if (sample) snapshot[provider] = sample;
+  }
+  return snapshot;
+}
+
+// Expected weekly percentage at the next reset, or null when there is not enough data.
+function projection(provider, sample, history, readAt, now) {
+  if (!sample?.d7ResetsAt) return null;
+  const reset = Date.parse(sample.d7ResetsAt);
+  const remaining = reset - readAt;
+  if (reset - now < -300000 || remaining > 7 * day + 300000) return null;
+  const rows = history
+    .map(record => ({ time: Date.parse(record?.time), point: sampleOf(record?.[provider]) }))
+    .filter(row => row.point && row.time >= readAt - 7 * day && row.time <= readAt)
+    .sort((a, b) => a.time - b.time);
+  let plan, first, previous, peak;
+  let increase = 0;
+  for (const { time, point } of [...rows, { time: readAt, point: sample }]) {
+    if (point.plan && plan && point.plan !== plan) {
+      first = previous = undefined;
+      increase = 0;
+    }
+    plan = point.plan || plan;
+    first ??= time;
+    if (previous) {
+      // Reset times more than a day apart mean a new window. Within one window only usage above its
+      // highest reading counts. Without both times, a drop above 1 point is taken as a reset.
+      const gap = Math.abs(Date.parse(point.d7ResetsAt) - Date.parse(previous.d7ResetsAt));
+      const fresh = Number.isFinite(gap) ? gap > day : point.d7 - previous.d7 < -1;
+      increase += fresh ? point.d7 : Math.max(0, point.d7 - (Number.isFinite(gap) ? peak : previous.d7));
+      peak = fresh ? point.d7 : Math.max(peak, point.d7);
+    } else peak = point.d7;
+    previous = point;
+  }
+  const left = Math.max(0, remaining) / day;
+  const span = (readAt - first) / day;
+  if (span < 2 && 7 - left < 1) return null;
+  return sample.d7 + (span >= 2 ? increase / span : sample.d7 / (7 - left)) * left;
+}
+
+// Picks a main worker for low and medium risk. `project` is only called when both share a tier.
+function preferWorker(mode, tier, project) {
+  const available = providers.filter(provider => ['green', 'yellow'].includes(tier[provider]));
+  const state = `Codex 为 ${tier.codex}，Claude 为 ${tier.claude}`;
+  if (!available.length) return { basis: `${state}，没有可用主力` };
+  const use = (provider, why) => ({ provider, basis: `${why}用 ${labels[provider]}` });
+  if (mode !== 'auto') {
+    return available.includes(mode) ? use(mode, `${labels[mode]} 为 ${tier[mode]}，`)
+      : use(available[0], `${labels[mode]} 为 ${tier[mode]}，改`);
+  }
+  if (available.length === 1) return use(available[0], `${state}，`);
+  if (tier.codex !== tier.claude) return use(available.find(provider => tier[provider] === 'green'), `${state}，green 优先，`);
+  const codex = project('codex');
+  const claude = project('claude');
+  if (codex === null || claude === null) return use('codex', `两家均为 ${tier.codex}，预测数据不足，`);
+  const percent = value => `${Number(value.toFixed(1))}%`;
+  const forecast = `预计到重置时 Codex ${percent(codex)}、Claude ${percent(claude)}，`;
+  if (Math.abs(codex - claude) < 10) return use('codex', `${forecast}相差不到 10 点，`);
+  return use(codex < claude ? 'codex' : 'claude', `${forecast}取较低的一家，`);
+}
+
+function decide(card, config = defaultConfig(), usage = {}, overrides = {}, readModels = readModelList,
+  { history = [], now = Date.now(), readAt = now } = {}) {
   const knownUsage = {};
-  const result = (status, code, provider, model, reason, next = '', extra = {}) =>
-    ({ status, code, provider, model, reason, next, usage: knownUsage, ...extra });
+  const result = (status, code, provider, model, reason, next = '', extra = {}) => {
+    const ignored = card?.risk === 'high' && card.providerPreference !== undefined &&
+      !['CARD_INVALID', 'CONFIG_INVALID'].includes(code);
+    return { status, code, provider, model, reason: ignored ? `${reason}高风险任务已忽略 providerPreference。` : reason,
+      next, usage: knownUsage, ...extra };
+  };
   const hold = (code, reason, next) => result('HOLD', code, null, null, reason, next);
   const cardErrors = cardProblems(card);
   if (cardErrors.length) return hold('CARD_INVALID', cardErrors.join(' '), '逐项修改任务卡后重跑。');
@@ -318,19 +409,65 @@ function decide(card, config = defaultConfig(), usage = {}, overrides = {}, read
     if (unavailable(provider)) return hold('HIGH_RISK_WAIT', '高风险主力不可用；不跨供应商、不降档。', nextFor(provider));
     return select(provider, 'main', '高风险使用指定供应商主力，不因额度降档。');
   }
-  const preferred = config.workerPreference;
-  const other = preferred === 'claude' ? 'codex' : 'claude';
-  let selected = preferred;
-  if (knownUsage[preferred] === 'yellow' && knownUsage[other] === 'green') selected = other;
-  else if (unavailable(preferred)) {
-    if (!unavailable(other)) selected = other;
-    else {
-      const next = providers.filter(provider => knownUsage[provider] === 'unknown').map(nextFor);
-      return hold('NO_WORKER_AVAILABLE', '两家均为 red 或 unknown，暂停新模型任务。', next.length ? next.join(' ') : '等待额度恢复，在下一任务边界重跑。');
-    }
+  const mode = card.providerPreference ?? config.workerPreference;
+  const source = card.providerPreference === undefined ? 'config' : 'card';
+  const snapshot = snapshotOf(usage, overrides);
+  const { provider, basis } = preferWorker(mode, knownUsage, name => projection(name, snapshot[name], history, readAt, now));
+  const usagePreference = { mode, source, basis };
+  if (!provider) {
+    const next = providers.filter(name => knownUsage[name] === 'unknown').map(nextFor);
+    return result('HOLD', 'NO_WORKER_AVAILABLE', null, null, '两家均为 red 或 unknown，暂停新模型任务。',
+      next.length ? next.join(' ') : '等待额度恢复，在下一任务边界重跑。', { usagePreference });
   }
-  return select(selected, 'main',
-    selected === preferred ? '低/中风险使用首选主力。' : '低/中风险按额度改派另一家主力。');
+  const answer = select(provider, 'main',
+    `低/中风险使用主力。${source === 'card' ? '任务卡偏好' : '用量偏好'} ${mode}：${basis}。`);
+  return { ...answer, usagePreference };
+}
+
+// History only refines the forecast, so a file that cannot be read or written never changes the outcome.
+function readHistory(dir = skillRoot) {
+  let source = '';
+  try { source = fs.readFileSync(path.join(dir, historyName), 'utf8'); }
+  catch (error) { if (error.code !== 'ENOENT') return { records: [], source, lines: 0, blocked: true }; }
+  const lines = source.split('\n').filter(line => line.trim());
+  const records = lines.flatMap(line => {
+    try {
+      const record = JSON.parse(line);
+      return Number.isFinite(Date.parse(record?.time)) ? [record] : [];
+    } catch { return []; }
+  });
+  return { records, source, lines: lines.length, blocked: false };
+}
+
+// Appends one reading unless that reading time is already stored; expired or surplus lines are dropped
+// by replacing the whole file.
+function writeHistory(history, snapshot, readAt, now, dir = skillRoot) {
+  if (history.blocked || !Object.keys(snapshot).length ||
+      history.records.some(record => Date.parse(record.time) === readAt)) return;
+  const file = path.join(dir, historyName);
+  const temporary = `${file}.${process.pid}.tmp`;
+  const kept = history.records.filter(record => Date.parse(record.time) >= now - 14 * day).slice(1 - historyLimit);
+  const line = JSON.stringify({ time: new Date(readAt).toISOString(), ...snapshot }) + '\n';
+  try {
+    if (kept.length === history.lines) {
+      fs.appendFileSync(file, (history.source && !history.source.endsWith('\n') ? '\n' : '') + line);
+      return;
+    }
+    fs.writeFileSync(temporary, kept.map(record => JSON.stringify(record) + '\n').join('') + line);
+    fs.renameSync(temporary, file);
+  } catch {
+    try { fs.unlinkSync(temporary); } catch { /* nothing left behind */ }
+  }
+}
+
+// What a usage file's numbers are judged against, shared by the command line and the hook. The file's
+// modification time is when they were read; its own record is left out so both see the same history.
+function forecastInput(usageFile, dir = skillRoot) {
+  const stored = readHistory(dir);
+  const now = Date.now();
+  const readAt = usageFile ? Math.min(fs.statSync(usageFile).mtime.getTime(), now) : now;
+  const history = stored.records.filter(record => Date.parse(record.time) !== readAt).slice(1 - historyLimit);
+  return { stored, history, readAt, now };
 }
 
 function readJson(file, label, optional = false) {
@@ -374,7 +511,9 @@ function main(args) {
     const card = readJson(cardFile, '任务卡');
     const config = loadConfig();
     const usage = usageFile ? readJson(usageFile, '额度文件') : {};
-    const answer = decide(card, config, usage, overrides);
+    const input = forecastInput(usageFile);
+    const answer = decide(card, config, usage, overrides, readModelList, input);
+    if (usageFile) writeHistory(input.stored, snapshotOf(usage, overrides), input.readAt, input.now);
     process.stdout.write((json ? JSON.stringify(answer) : answer.status === 'READY'
       ? `READY ${answer.provider} ${answer.model || '-'} | ${answer.reason}`
       : `HOLD ${answer.code}: ${answer.reason} Next: ${answer.next}`) + '\n');
@@ -385,5 +524,5 @@ function main(args) {
   }
 }
 
-module.exports = { decide, levelFor, loadConfig };
+module.exports = { decide, levelFor, loadConfig, forecastInput };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

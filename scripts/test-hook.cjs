@@ -681,3 +681,50 @@ test('个人设置指定自动系列，命令行与 hook 回执一致，错误�
   denied(f.pre('Agent'), /--codex green/);
   assert.throws(() => f.post('Bash', {}, { command: f.command() }), /config\.local\.json/);
 });
+
+test('用量偏好：hook 与命令行用同一份历史和读数时间，且不写历史', t => {
+  const dir = makeInstall('both');
+  fs.copyFileSync(path.join(installDir, 'models_cache.json'), path.join(dir, 'models_cache.json'));
+  const f = fixture(t);
+  f.route = path.join(dir, 'scripts', 'route.cjs');
+  const { evaluate: ownEvaluate } = require(path.join(dir, 'scripts', 'hook.cjs'));
+  f.evaluate = ownEvaluate;
+  const history = path.join(dir, 'usage-history.jsonl');
+  const reset = new Date(Date.now() + 3.5 * 86400000).toISOString();
+  const past = JSON.stringify({ time: new Date(Date.now() - 3 * 86400000).toISOString(), claude: { d7: 40, d7ResetsAt: reset } });
+  const usage = path.join(f.base, 'usage.json');
+  f.put(usage, { claude: { h5: 1, d7: 42, d7ResetsAt: reset }, codex: { h5: 1, d7: 30, d7ResetsAt: reset } });
+  f.put(history, past + '\n');
+  f.prepare();
+  const child = spawnSync(process.execPath, [f.route, f.card, '--usage', usage, '--json'], { encoding: 'utf8', env: { ...process.env, CODEX_HOME: dir } });
+  const answer = JSON.parse(child.stdout);
+  // Without the history the two would be 84% and 60%, so Codex would be chosen.
+  assert.equal(answer.provider, 'claude', child.stdout);
+  const written = fs.readFileSync(history, 'utf8');
+  const result = f.post('Bash', { output: child.stdout }, { command: f.command('--usage "' + usage + '" --json') });
+  assert.match(result.hookSpecificOutput.additionalContext, new RegExp('供应商 claude，模型 ' + answer.model));
+  assert.equal(fs.readFileSync(history, 'utf8'), written);
+});
+
+test('用量偏好：旧额度文件下 hook 与命令行按同一读数时间', t => {
+  const dir = makeInstall('both');
+  fs.copyFileSync(path.join(installDir, 'models_cache.json'), path.join(dir, 'models_cache.json'));
+  const f = fixture(t);
+  f.route = path.join(dir, 'scripts', 'route.cjs');
+  f.evaluate = require(path.join(dir, 'scripts', 'hook.cjs')).evaluate;
+  const after = days => new Date(Date.now() + days * 86400000).toISOString();
+  const usage = path.join(f.base, 'usage.json');
+  f.put(usage, { claude: { h5: 1, d7: 50, d7ResetsAt: after(1) }, codex: { h5: 1, d7: 30, d7ResetsAt: after(4) } });
+  const old = new Date(Date.now() - 2.5 * 86400000);
+  fs.utimesSync(usage, old, old);
+  f.prepare();
+  const child = spawnSync(process.execPath, [f.route, f.card, '--usage', usage, '--json'], { encoding: 'utf8', env: { ...process.env, CODEX_HOME: dir } });
+  const answer = JSON.parse(child.stdout);
+  // At the reading time Codex was too new to project; judged at the current time Claude would win.
+  assert.equal(answer.provider, 'codex', child.stdout);
+  const history = path.join(dir, 'usage-history.jsonl');
+  const written = fs.readFileSync(history, 'utf8');
+  const result = f.post('Bash', { output: child.stdout }, { command: f.command('--usage "' + usage + '" --json') });
+  assert.match(result.hookSpecificOutput.additionalContext, new RegExp('供应商 codex，模型 ' + answer.model));
+  assert.equal(fs.readFileSync(history, 'utf8'), written);
+});

@@ -194,6 +194,39 @@ node scripts/route.cjs examples/nimbalyst/task-card.json --claude green
 READY claude haiku | 单家模式（use=claude）：低风险的机械或实施任务使用轻档。
 ```
 
+## Pick the main worker by usage
+
+With both providers on, a preference decides who takes low and medium risk tasks. The default is `auto`. Say one of these to the AI and the manager saves it in `config.local.json`.
+
+| What you say | Value | How it picks |
+|---|---|---|
+| Use Codex as much as possible | `codex` | Codex while it is green or yellow. The other side when it is red or unknown |
+| Use Claude as much as possible | `claude` | Claude while it is green or yellow. The other side when it is red or unknown |
+| Adjust by usage | `auto` | Green first, then yellow. When both share a level, the side expected to have used less when its 7-day window resets. Codex when they are within 10 points or data is missing |
+
+You can also write it in `config.local.json` yourself:
+
+```json
+{"workerPreference": "claude"}
+```
+
+For a single task, say "use Claude for this one". The manager writes `"providerPreference": "claude"` on the task card, which overrides the setting. The preference has no effect on high-risk tasks, a requested model, the top tier, an existing script, or a one-provider setup. With the hook enabled, the manager may be blocked from writing `config.local.json`. You can edit it yourself or use `providerPreference` for a single task. The manager also can't write `usage.json` until it gets `READY` for the current turn. Update the file yourself or set the levels manually with `--claude` / `--codex`. With only manual levels, the router has no projections, so `auto` picks Codex when the levels match.
+
+The two subscriptions can differ in size. The projection is the percentage used plus the percentage points burned per day times the days left, and each side is projected from its own percentage and speed. The router does not compare absolute amounts and has no table of plan multipliers. The speed comes from the records of the last 7 days once they span 2 days. Reset times more than a day apart mean a new window. Within one window only usage above the highest reading counts. Before that, it is the used percentage divided by the days elapsed, once the current window is 1 day old. Anything less counts as missing data. After you change subscriptions, update `plan`: older records no longer count toward the speed. Until the new records span 2 days, the estimate is still the used percentage divided by the days elapsed, which includes usage from before the change.
+
+The projection needs two optional fields in the `--usage` file:
+
+```json
+{
+  "claude": {"h5": 35, "d7": 40, "d7ResetsAt": "2026-12-31T08:00:00+08:00", "plan": "max-20x"},
+  "codex": {"h5": 20, "d7": 30, "d7ResetsAt": 1798704000, "plan": "plus"}
+}
+```
+
+`d7ResetsAt` is when the 7-day window resets, as an ISO string with a time zone or as epoch seconds. `plan` is a short subscription label of 1 to 40 letters, digits, `_`, `.` or `-`. A missing or malformed value only removes the projection. The level is judged as before. A side whose `d7ResetsAt` passed more than 5 minutes ago also gets no projection.
+
+Each time, write the numbers you just checked into the usage file and update both sides together. The script takes the file's modification time as the reading time, so reusing one file records nothing twice. A run with `--usage` appends one line to `usage-history.jsonl` in the skill root. It holds the reading time and each side's `d7`, `d7ResetsAt` and `plan`, with no task content, paths or account details. Lines are kept for 14 days, up to 2000, and Git ignores the file. Delete it to clear the history. A side whose level you set with `--claude` / `--codex` is not recorded and gets no projection.
+
 ## How to use it
 
 You can say things like this to the AI:
@@ -213,7 +246,7 @@ node scripts/route.cjs examples/nimbalyst/task-card.json --codex green
 ```
 
 ```text
-READY codex gpt-6.2-sol | 低/中风险使用首选主力。
+READY codex gpt-6.2-sol | 低/中风险使用主力。用量偏好 auto：Codex 为 green，Claude 为 unknown，用 Codex。
 ```
 
 Fill in your own task with the [task card guide](references/task-card.md).
@@ -270,8 +303,9 @@ This project is independent work. It has no affiliation with Lauren Tan, Cursor 
 - It has not been tested inside the Nimbalyst interface. Try skill loading, the question dialog and the whole flow in a small project first.
 - The hook checks structure and bindings in its events. It is not system isolation and not tamper-proof. Codex has no equivalent block.
 - The router script checks card structure, entry fields and usage levels. It does not understand the task and cannot stop a manual bypass. The manager still verifies risk, capability, evidence and the hashes of the files under review.
-- You supply the usage levels, and the script does not update them.
-- The router runs offline and never starts Codex. It uses only `slug` and `visibility` from `models[]` in `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`). It ignores credentials and `identity`. You track how often you used a top-tier model. Authorization stays with you and the host.
+- You or the AI supply the usage levels. The script never reads account usage by itself.
+- The `auto` projection assumes the recent speed continues. A sudden change in how you work makes it wrong.
+- The router runs offline and never starts Codex. It uses only `slug` and `visibility` from `models[]` in `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`). It ignores credentials and `identity`. The only record it keeps is the usage history described above. You track how often you used a top-tier model. Authorization stays with you and the host.
 - By default the hook keeps its state in `.manager-worker-policy/state` under your home folder. It holds hashes, identifiers, times, task card paths and dispatch results, with no question or answer text.
 - If information is missing or the chosen provider's usage is unknown, the script returns HOLD with the next step. It does not guess.
 - The router covers Claude and Codex only.

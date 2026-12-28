@@ -27,6 +27,7 @@ description: 用于 Nimbalyst 里 Claude Code / Codex 项目的大任务。记�
 - 合并问一次，已答不重复问。“你决定”记录为授权经理判断。
 - 两个文件都没有 `use` 这一行时，问一次“你用 Claude、Codex，还是两个都用？”（和第 0 节的问题合成一次问），把回答写进 `config.local.json` 的 `use`（both / claude / codex）。文件没有就新建，例如 `{"use":"both"}`，已有就只改这一项。已有 `use`（包括 both）就不再问。
 - 用 AskUserQuestion 或 Nimbalyst 的 PromptForUserInput 获取真实回答。组件不可用就报告，不能伪造回执。
+- 用户说“尽量多用 Codex”“尽量多用 Claude”或“根据用量调整”时，把 `workerPreference` 写成 `codex`、`claude` 或 `auto`，存进 `config.local.json`，其他设置保留；不自行更改。用户只说“这个任务用……”时，写进任务卡的 `providerPreference`。
 - 问答、状态、告知直接回复。已有有界任务卡的 worker 不再问偏好、不查额度、不再路由或委派。
 
 ## 2. 写需求记录
@@ -61,7 +62,7 @@ description: 用于 Nimbalyst 里 Claude Code / Codex 项目的大任务。记�
 node scripts/route.cjs examples/nimbalyst/task-card.json --codex green --json
 ```
 
-- 替换实际任务卡与额度。额度由用户提供，用 `--usage` 或 `--claude` / `--codex` 指定。
+- 替换实际任务卡与额度。额度由用户提供，用 `--usage` 或 `--claude` / `--codex` 指定。能查到 7 天窗口重置时间和订阅等级时，一起写进 usage 文件的 `d7ResetsAt`、`plan`。每次把刚查到的数写进 usage 文件，两家一起更新；脚本把文件修改时间当作读数时间。启用 hook 后，本轮拿到 READY 前经理写不了 `usage.json`，请用户更新它，或用 `--claude` / `--codex` 手动指定档位（没有预测）。
 - 模型与强度规则见 [模型说明](references/models.md)。用户指定不可悄悄替换，高风险不因额度降档。
 - 默认 Codex 按系列选本机可见的最新版本。用 `node scripts/route.cjs --models` 查看。按 READY 的确切名字派发，同一任务中途不换。遇到 `MODEL_LIST_UNAVAILABLE` 按 Next 处理。
 - 个人设置的写法、固定版本、换系列和升级步骤见 [换新模型](README.md#换新模型)。

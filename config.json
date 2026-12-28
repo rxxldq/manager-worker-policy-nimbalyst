@@ -4,7 +4,7 @@
     "claude": { "main": "sonnet", "top": "opus", "light": "haiku" },
     "codex": { "main": "latest:sol", "top": "latest:astra", "light": "latest:luna" }
   },
-  "workerPreference": "codex",
+  "workerPreference": "auto",
   "highRiskWorker": "claude",
   "thresholds": {
     "yellow": { "h5": 60, "d7": 70 },

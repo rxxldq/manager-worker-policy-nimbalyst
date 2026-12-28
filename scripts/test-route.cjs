@@ -198,8 +198,7 @@ test('低/中风险两家全部额度组合与反向首选', () => {
       const usage = { [preferred]: first, [other]: second };
       const answer = decide(card({ risk }), cfg, {}, usage);
       let expected;
-      if (first === 'green') expected = preferred;
-      else if (first === 'yellow') expected = second === 'green' ? other : preferred;
+      if (['green', 'yellow'].includes(first)) expected = preferred;
       else if (['green', 'yellow'].includes(second)) expected = other;
       else expected = null;
       assert.equal(answer.provider, expected, `${risk} ${preferred} ${first}/${second}`);
@@ -265,7 +264,7 @@ const cli = cliFor(config);
 test('CLI：READY=0、HOLD=2、JSON 一行及 README 示例真实输出', () => {
   const ready = cli(['examples/card.json', '--codex', 'green']);
   assert.equal(ready.status, 0);
-  assert.equal(ready.stdout, `READY codex ${M.codexMain} | 低/中风险使用首选主力。\n`);
+  assert.equal(ready.stdout, `READY codex ${M.codexMain} | 低/中风险使用主力。用量偏好 auto：Codex 为 green，Claude 为 unknown，用 Codex。\n`);
   assert.equal(ready.stderr, '');
   const hold = cli(['examples/card.json']);
   assert.equal(hold.status, 2);
@@ -842,4 +841,274 @@ test('列表缺项时保留其他档位，按次读取且不访问其他字段',
   assert.equal(runAuto({ ...failure, manager: 'codex' }, auto, read).code, 'MODEL_LIST_UNAVAILABLE');
   assert.equal(runAuto({ requestedModel: 'latest:sol' }, auto, () => visible('gpt-6.1-sol')).model, 'gpt-6.1-sol');
   assert.equal(runAuto({ requestedModel: 'latest:sol' }, auto, () => visible('gpt-6.3-sol')).model, 'gpt-6.3-sol');
+});
+
+// ---- worker preference, forecast and usage history ----
+const DAY = 86400000;
+const NOW = Date.parse('2026-01-15T00:00:00.000Z');
+const iso = time => new Date(time).toISOString();
+// Half of the weekly window is left, so without history the projection is twice the used share.
+const RESET = iso(NOW + 3.5 * DAY);
+const sample = (d7, extra = {}) => ({ h5: 10, d7, d7ResetsAt: RESET, ...extra });
+const past = (days, values) => ({ time: iso(NOW - days * DAY), ...values });
+const prefAuto = { ...config, workerPreference: 'auto' };
+const forecast = (claude, codex, history = [], changes = {}) =>
+  decide(card(changes), prefAuto, { claude, codex }, {}, undefined, { history, now: NOW });
+
+test('偏好 auto：没有预测数据时与旧版首选 codex 逐项一致', () => {
+  // v1.3.0 rule with workerPreference=codex.
+  const before = (codex, claude) => {
+    if (codex === 'green') return 'codex';
+    if (codex === 'yellow') return claude === 'green' ? 'claude' : 'codex';
+    return ['green', 'yellow'].includes(claude) ? 'claude' : null;
+  };
+  const percent = { green: 10, yellow: 65, red: 95 };
+  const reading = level => level === 'unknown' ? undefined : { h5: percent[level], d7: 10 };
+  for (const risk of ['low', 'medium']) for (const kind of ['implementation', 'planning', 'review', 'mechanical']) {
+    for (const claude of all) for (const codex of all) {
+      const expected = before(codex, claude);
+      for (const answer of [decide(card({ risk, kind }), prefAuto, {}, { claude, codex }),
+        decide(card({ risk, kind }), prefAuto, { claude: reading(claude), codex: reading(codex) })]) {
+        const context = [risk, kind, claude, codex].join(' ');
+        assert.equal(answer.provider, expected, context);
+        assert.equal(answer.code, expected ? 'READY' : 'NO_WORKER_AVAILABLE', context);
+        assert.equal(answer.model, expected && config.providers[expected].main, context);
+      }
+    }
+  }
+});
+
+test('偏好 codex / claude：yellow 继续用，red 或 unknown 才改用另一家', () => {
+  for (const mode of ['codex', 'claude']) {
+    const cfg = { ...config, workerPreference: mode };
+    const answer = decide(card(), cfg, {}, { [mode]: 'yellow', [otherOf(mode)]: 'green' });
+    assert.equal(answer.provider, mode);
+    assert.deepEqual([answer.usagePreference.mode, answer.usagePreference.source], [mode, 'config']);
+    assert.ok(answer.reason.endsWith(`用量偏好 ${mode}：${answer.usagePreference.basis}。`));
+    for (const level of ['red', 'unknown']) {
+      assert.equal(decide(card(), cfg, {}, { [mode]: level, [otherOf(mode)]: 'yellow' }).provider, otherOf(mode));
+    }
+  }
+});
+
+test('预测：同档取较低一家，相差不到 10 点或数据不足用 Codex', () => {
+  const lower = forecast(sample(10), sample(30));
+  assert.equal(lower.provider, 'claude');
+  assert.match(lower.reason, /预计到重置时 Codex 60%、Claude 20%，取较低的一家，用 Claude。$/);
+  assert.equal(forecast(sample(30), sample(10)).provider, 'codex');
+  assert.equal(forecast(sample(25), sample(30)).provider, 'claude'); // exactly 10 points apart
+  const close = forecast(sample(25.5), sample(30));
+  assert.equal(close.provider, 'codex');
+  assert.match(close.reason, /相差不到 10 点，用 Codex/);
+  for (const [claude, codex] of [[{ h5: 1, d7: 1 }, sample(30)], [sample(1), { h5: 1, d7: 30 }],
+    // Less than a day into the window and no history.
+    [sample(1, { d7ResetsAt: iso(NOW + 6.5 * DAY) }), sample(30)]]) {
+    assert.match(forecast(claude, codex).reason, /预测数据不足，用 Codex/);
+  }
+  // Different tiers never use the forecast.
+  assert.equal(forecast(sample(65), sample(30)).provider, 'codex');
+  // Epoch seconds and ISO text mean the same reset.
+  assert.equal(forecast(sample(10, { d7ResetsAt: Date.parse(RESET) / 1000 }), sample(30)).reason, lower.reason);
+});
+
+test('预测：历史速度、窗口重置、抖动、换订阅和坏记录', () => {
+  assert.equal(forecast(sample(42), sample(30)).provider, 'codex');
+  const slow = forecast(sample(42), sample(30), [past(3, { claude: sample(40) })]);
+  assert.equal(slow.provider, 'claude');
+  assert.match(slow.reason, /Claude 44\.3%/);
+  // Less than two days of history falls back to used / days elapsed.
+  assert.match(forecast(sample(20), sample(30), [past(1, { claude: sample(1) })]).reason, /Claude 40%/);
+  // Older than seven days or later than now is ignored.
+  assert.match(forecast(sample(20), sample(30), [past(8, { claude: sample(1) }), past(-1, { claude: sample(1) })]).reason, /Claude 40%/);
+  const old = { d7ResetsAt: iso(NOW - 2.5 * DAY) };
+  const reset = [past(4, { claude: sample(80, old) }), past(3, { claude: sample(90, old) }), past(2, { claude: sample(2) })];
+  assert.match(forecast(sample(4), sample(30), reset).reason, /Claude 16\.3%/);
+  const noise = [past(4, { claude: sample(50) }), past(2, { claude: sample(49.5) })];
+  assert.match(forecast(sample(49.5), sample(10), noise).reason, /Claude 49\.5%/);
+  const changed = [past(5, { claude: sample(10, { plan: 'pro' }) }), past(4, { claude: sample(60, { plan: 'pro' }) }),
+    past(3, { claude: sample(60, { plan: 'max-5x' }) })];
+  assert.match(forecast(sample(63, { plan: 'max-5x' }), sample(10), changed).reason, /Claude 66\.5%/);
+  const junk = [null, 'x', {}, { time: 'bad', claude: sample(1) }, past(3, { claude: { d7: 'bad' } }), past(3, {})];
+  assert.match(forecast(sample(20), sample(30), junk).reason, /Claude 40%/);
+});
+
+test('预测：时间或订阅字段不合规只当没有数据，档位不变', () => {
+  for (const d7ResetsAt of ['tomorrow', '2026-01-18', '2026-01-18T00:00:00', '', true, {}, null, 1e20,
+    iso(NOW - DAY), iso(NOW + 8 * DAY)]) {
+    const answer = forecast(sample(1, { d7ResetsAt }), sample(30));
+    assert.deepEqual(answer.usage, { claude: 'green', codex: 'green' });
+    assert.match(answer.reason, /预测数据不足/, String(d7ResetsAt));
+  }
+  const history = [past(3, { claude: sample(40, { plan: 'pro' }) })];
+  assert.match(forecast(sample(42, { plan: 'has space' }), sample(30), history).reason, /Claude 44\.3%/);
+});
+
+test('手动档位：该家没有预测数据', () => {
+  const answer = decide(card(), prefAuto, { claude: sample(1), codex: sample(30) }, { claude: 'green' }, undefined, { now: NOW });
+  assert.match(answer.reason, /预测数据不足/);
+});
+
+test('任务卡 providerPreference 盖过全局；非法值 CARD_INVALID', () => {
+  for (const global of ['auto', 'codex', 'claude']) for (const mode of ['auto', 'codex', 'claude']) {
+    const answer = decide(card({ providerPreference: mode }), { ...config, workerPreference: global }, {},
+      { claude: 'green', codex: 'yellow' });
+    assert.equal(answer.provider, mode === 'codex' ? 'codex' : 'claude', global + ' ' + mode);
+    assert.equal(answer.usagePreference.source, 'card');
+    assert.match(answer.reason, new RegExp(`任务卡偏好 ${mode}：`));
+  }
+  for (const providerPreference of ['other', '', null, 1]) {
+    assert.equal(choose({ providerPreference }).code, 'CARD_INVALID');
+    assert.equal(choose({ providerPreference }, 'green', 'green', only('claude')).code, 'CARD_INVALID');
+  }
+  assert.match(choose({}, 'green', 'green', { ...config, workerPreference: 'other' }).reason, /workerPreference 请填 auto、codex 或 claude/);
+  assert.match(choose({}, 'green', 'green', { ...config, highRiskWorker: 'auto' }).reason, /highRiskWorker 请填 claude 或 codex/);
+});
+
+test('高风险、指定模型、顶档、既有脚本和单家不受偏好影响', () => {
+  const cases = [{ risk: 'high' }, { requestedModel: M.claudeMain }, failure, { existingScript: 'reuse.cjs' }];
+  for (const changes of cases) for (const providerPreference of ['auto', 'codex', 'claude']) {
+    const plain = choose(changes);
+    const preferred = choose({ ...changes, providerPreference });
+    for (const field of ['status', 'code', 'provider', 'model']) assert.equal(preferred[field], plain[field]);
+    assert.equal(preferred.usagePreference, undefined);
+    assert.equal(preferred.reason.includes('已忽略 providerPreference'), changes.risk === 'high');
+  }
+  const waiting = choose({ risk: 'high', providerPreference: 'codex' }, 'red', 'green');
+  assert.equal(waiting.code, 'HIGH_RISK_WAIT');
+  assert.match(waiting.reason, /已忽略 providerPreference/);
+  for (const use of ['claude', 'codex']) {
+    const answer = decide(card({ providerPreference: otherOf(use) }), only(use), {}, usageOf(use, 'green', 'green'));
+    assert.equal(answer.provider, use);
+  }
+});
+
+const skillOf = script => path.dirname(path.dirname(script));
+const runCli = (script, usage, options = []) => {
+  const dir = skillOf(script);
+  const usageFile = path.join(dir, 'usage.json');
+  fs.writeFileSync(usageFile, JSON.stringify(usage));
+  const child = spawnSync(process.execPath, [script, path.join(root, 'examples/card.json'), '--usage', usageFile, '--json', ...options],
+    { env: { ...process.env, CODEX_HOME: dir }, encoding: 'utf8' });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stdout + child.stderr);
+  return JSON.parse(child.stdout);
+};
+const historyOf = script => path.join(skillOf(script), 'usage-history.jsonl');
+const records = script => fs.readFileSync(historyOf(script), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+const live = (d7, extra = {}) => ({ h5: 1, d7, d7ResetsAt: iso(Date.now() + 3.5 * DAY), ...extra });
+
+test('历史：只含规定字段；手动档位和无 --usage 不写', () => {
+  const script = install(prefAuto);
+  runCli(script, { claude: live(10, { plan: 'bad plan', previous: 'green', account: 'PRIVATE' }),
+    codex: live(20, { plan: 'plus', d7ResetsAt: 'bad' }), path: 'PRIVATE' });
+  const [record] = records(script);
+  assert.deepEqual(Object.keys(record), ['time', 'claude', 'codex']);
+  assert.deepEqual(Object.keys(record.claude), ['d7', 'd7ResetsAt']);
+  assert.deepEqual(record.codex, { d7: 20, plan: 'plus' });
+  runCli(script, { claude: live(10), codex: live(20) }, ['--codex', 'green']);
+  assert.deepEqual(Object.keys(records(script)[1]), ['time', 'claude']);
+  runCli(script, { claude: live(10), codex: live(20) }, ['--claude', 'green', '--codex', 'green']);
+  runCli(script, {}, ['--codex', 'green']);
+  spawnSync(process.execPath, [script, path.join(root, 'examples/card.json'), '--codex', 'green']);
+  assert.equal(records(script).length, 2);
+});
+
+test('历史：命令行使用记录，裁剪过期、超量和坏行', () => {
+  const script = install(prefAuto);
+  const line = (age, values) => JSON.stringify({ time: iso(Date.now() - age), ...values });
+  fs.writeFileSync(historyOf(script), 'broken\n' + line(15 * DAY, {}) + '\n' + line(3 * DAY, { claude: { d7: 40 } }));
+  const usage = { claude: live(42), codex: live(30) };
+  assert.equal(runCli(script, usage).provider, 'claude');
+  assert.equal(records(script).length, 2);
+  // Appending after a file without a final newline keeps both lines readable.
+  fs.writeFileSync(historyOf(script), line(3 * DAY, { claude: { d7: 40 } }));
+  runCli(script, usage);
+  assert.equal(records(script).length, 2);
+  fs.writeFileSync(historyOf(script), Array.from({ length: 2100 }, (_, i) => line((2100 - i) * 1000, {})).join('\n') + '\n');
+  runCli(script, usage);
+  assert.equal(records(script).length, 2000);
+  assert.equal(records(script).at(-1).codex.d7, 30);
+  assert.deepEqual(fs.readdirSync(skillOf(script)).filter(name => name.endsWith('.tmp')), []);
+});
+
+test('历史：读写失败不影响路由结果', () => {
+  const usage = { claude: live(10), codex: live(30) };
+  const expected = runCli(install(prefAuto), usage);
+  const script = install(prefAuto);
+  fs.mkdirSync(historyOf(script));
+  const answer = runCli(script, usage);
+  assert.equal(answer.provider, expected.provider);
+  assert.equal(answer.model, expected.model);
+});
+
+test('预测：按重置时间分窗口，同窗口回落不重复计', () => {
+  const at = (age, d7, reset = RESET) => past(age, { claude: sample(d7, { d7ResetsAt: reset }) });
+  const claudeAt = (d7, history, d7ResetsAt = RESET) =>
+    forecast(sample(d7, { d7ResetsAt }), sample(5), history).usagePreference.basis;
+  // Crossed a reset although the new reading is higher: 50 used over 4 days.
+  assert.match(claudeAt(50, [at(4, 10, iso(NOW - 3 * DAY))]), /Claude 93\.8%/);
+  // Same window: a fall back adds nothing, and climbing back to the old peak adds nothing.
+  assert.match(claudeAt(38, [at(4, 40)]), /Claude 38%/);
+  assert.match(claudeAt(40, [at(4, 40), at(3, 30), at(2, 40), at(1, 30)]), /Claude 40%/);
+  assert.match(claudeAt(44, [at(4, 40), at(2, 30)]), /Claude 47\.5%/);
+  // Reset times a few seconds or minutes apart are the same window.
+  for (const drift of [5000, 300000, -300000]) {
+    assert.match(claudeAt(40, [at(4, 40, iso(Date.parse(RESET) + drift)), at(2, 30)]), /Claude 40%/);
+  }
+  // Without both reset times the earlier rule applies: 30 then 40 after 40 counts 30 + 10.
+  const undated = [past(4, { claude: { d7: 40 } }), past(2, { claude: { d7: 30 } })];
+  assert.match(claudeAt(40, undated), /Claude 75%/);
+});
+
+const DAYS = days => iso(Date.now() + days * DAY);
+// A usage file last written `age` days ago, and a CLI run that leaves it untouched.
+const usageAged = (script, usage, age) => {
+  const file = path.join(skillOf(script), 'usage.json');
+  fs.writeFileSync(file, JSON.stringify(usage));
+  const time = new Date(Math.floor(Date.now() / 1000 - age * 86400) * 1000);
+  fs.utimesSync(file, time, time);
+  return { file, time: time.getTime() };
+};
+const rerun = (script, file) => {
+  const dir = skillOf(script);
+  const child = spawnSync(process.execPath, [script, path.join(root, 'examples/card.json'), '--usage', file, '--json'],
+    { env: { ...process.env, CODEX_HOME: dir }, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stdout + child.stderr);
+  return JSON.parse(child.stdout);
+};
+
+test('旧额度文件反复使用：只记一条，按读数时间预测', () => {
+  const script = install(prefAuto);
+  const usage = { claude: live(40, { d7ResetsAt: DAYS(4) }), codex: live(60, { d7ResetsAt: DAYS(0.5) }) };
+  const { file, time } = usageAged(script, usage, 2.5);
+  const answers = [1, 2, 3].map(() => rerun(script, file));
+  assert.equal(records(script).length, 1);
+  assert.equal(Date.parse(records(script)[0].time), time);
+  for (const answer of answers) assert.equal(answer.provider, 'codex');
+  assert.equal(answers[2].reason, answers[0].reason);
+  const { forecastInput, decide: own } = require(script);
+  const input = forecastInput(file, skillOf(script));
+  assert.equal(input.readAt, time);
+  assert.equal(own(example, prefAuto, usage, {}, undefined, input).reason, answers[0].reason);
+});
+
+test('旧额度文件：速度不因文件变旧变成 0', () => {
+  const script = install(prefAuto);
+  const d7ResetsAt = DAYS(2);
+  fs.writeFileSync(historyOf(script), JSON.stringify({ time: DAYS(-5), claude: { d7: 20, d7ResetsAt } }) + '\n');
+  const { file } = usageAged(script, { claude: live(40, { d7ResetsAt }), codex: live(30, { d7ResetsAt }) }, 2.5);
+  // 20 points over the 2.5 days up to the reading, with 4.5 days left from then: 40 + 36.
+  for (let i = 0; i < 2; i++) assert.match(rerun(script, file).reason, /Claude 76%/);
+});
+
+test('读数时间：mtime 在未来按现在算；重置时间已过没有预测', () => {
+  const script = install(prefAuto);
+  const { forecastInput } = require(script);
+  const future = usageAged(script, { claude: live(10), codex: live(30) }, -3);
+  const input = forecastInput(future.file, skillOf(script));
+  assert.equal(input.readAt, input.now);
+  rerun(script, future.file);
+  assert.ok(Date.parse(records(script)[0].time) <= Date.now());
+  const expired = usageAged(script, { claude: live(10, { d7ResetsAt: DAYS(-0.01) }), codex: live(30) }, 1);
+  assert.match(rerun(script, expired.file).reason, /预测数据不足/);
 });
